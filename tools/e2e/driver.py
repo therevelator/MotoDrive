@@ -3,7 +3,7 @@ import io, json, os, re, subprocess, threading, time, math, traceback
 import uiautomator2 as u2
 from PIL import Image
 
-PKG = 'com.dashcam.app'
+PKG = 'com.dashcam.moto'
 FILES = f'/data/data/{PKG}/files'
 
 

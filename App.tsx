@@ -14,7 +14,6 @@ import { ClipsScreen, type ClipsTab } from './src/screens/ClipsScreen'
 import { SettingsScreen } from './src/screens/SettingsScreen'
 import { SystemStatusScreen } from './src/screens/SystemStatusScreen'
 import { LanguageScreen } from './src/screens/LanguageScreen'
-import { DriveScreen } from './src/screens/DriveScreen'
 import { NavFrame, type NavTarget } from './src/components/NavFrame'
 import { ObdScreen } from './src/screens/ObdScreen'
 import { TiltFlash } from './src/components/offroad/TiltFlash'
@@ -34,7 +33,7 @@ import { setNativeLanguage } from './modules/dashcam-storage/src'
 // înregistrează ștampila video (re-encodarea după salvare)
 import './src/lib/stamp'
 
-type Screen = 'camera' | 'settings' | 'clips' | 'drive' | 'obd' | 'offroad' | 'status'
+type Screen = 'settings' | 'clips' | 'obd' | 'offroad' | 'status'
 
 // o dată, înainte de primul ecran: nimic nu pornește singur la deschidere
 resetAtLaunch()
@@ -46,18 +45,10 @@ export default function App() {
   const camera = useCameraPermission()
   const mic = useMicrophonePermission()
   const [asked, setAsked] = useState(false)
-  const offroad = useSettings().offroad.enabled
-  /** Offroad e altă zonă: cât e pornit, ecranul lui ține locul camerei și al panoului de bord */
-  const home: Screen = offroad ? 'offroad' : 'camera'
+  /** Offroad e acasă; ecranul camerei rămâne montat dedesubt, el filmează */
+  const home: Screen = 'offroad'
   const [screen, setScreen] = useState<Screen>(home)
   useEffect(() => debugLog('D', 'ecran', screen), [screen])
-  const was = useRef(offroad)
-  useEffect(() => {
-    if (was.current === offroad) return
-    was.current = offroad
-    if (offroad) setScreen('offroad')
-    else setScreen((x) => (x === 'offroad' ? 'camera' : x))
-  }, [offroad])
   useOffroadState()
   const finished = finishedTrail()
   /** cu ce tab se deschide Clipuri (și ce călătorie, din rezumatul de la final de drum) */
@@ -123,13 +114,8 @@ export default function App() {
   }, [orientation])
 
   const nav = (t: NavTarget) => {
-    if (t === 'trips') {
-      setClipsAt({ tab: 'journal' })
-      setScreen('clips')
-    } else if (t === 'clips') {
-      setClipsAt({ tab: 'saved' })
-      setScreen('clips')
-    } else setScreen(t === 'camera' || t === 'drive' ? (offroad ? 'offroad' : t) : t)
+    if (t === 'clips') setClipsAt({})
+    setScreen(t)
   }
 
   useEffect(() => {
@@ -171,7 +157,7 @@ export default function App() {
     <SafeAreaProvider>
       <StatusBar hidden />
       {/* bara de sistem: transparentă cu iconițe deschise (fără fâșia gri peste conținut), ascunsă pe cameră */}
-      <NavigationBar style="dark" hidden={screen === 'camera'} />
+      <NavigationBar style="dark" hidden={false} />
       <View style={styles.fill}>
         {!camera.hasPermission ? (
           <View style={styles.center}>
@@ -190,9 +176,8 @@ export default function App() {
           <>
             {/* Camera rămâne montată și înregistrează și cât timp ești în setări / clipuri */}
             <CameraScreen
-              visible={screen === 'camera'}
+              visible={false}
               onOpenSettings={() => setScreen('settings')}
-              onOpenDrive={() => setScreen('drive')}
               onOpenObd={() => setScreen('obd')}
               onOpenOffroad={() => setScreen('offroad')}
               onOpenTrip={(start) => {
@@ -200,23 +185,19 @@ export default function App() {
                 setScreen('clips')
               }}
             />
-            {screen !== 'camera' && screen !== 'status' && (
+            {screen !== 'status' && (
               <View style={StyleSheet.absoluteFill}>
                 {screen === 'offroad' ? (
                   <OffroadScreen backRef={offroadBack} onOpenObd={() => setScreen('obd')} onOpenSettings={() => setScreen('settings')} />
                 ) : (
-                  <NavFrame at={screen === 'clips' && clipsAt.tab === 'journal' ? 'trips' : screen} onNav={nav}>
-                    {screen === 'drive' ? (
-                      <DriveScreen onNav={nav} />
-                    ) : screen === 'obd' ? (
+                  <NavFrame at={screen} onNav={nav}>
+                    {screen === 'obd' ? (
                       <ObdScreen onNav={nav} />
                     ) : screen === 'settings' ? (
                       <SettingsScreen
                         onBack={() => setScreen(home)}
                         onOpenStatus={() => setScreen('status')}
                         onOpenObd={() => setScreen('obd')}
-                        onOpenDrive={() => nav('drive')}
-                        onOpenOffroad={() => setScreen('offroad')}
                         onOpenClips={(tab) => {
                           setClipsAt({ tab, fromMenu: true })
                           setScreen('clips')

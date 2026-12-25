@@ -3,6 +3,7 @@ import { googleAuthAvailable, googleAuthorize } from '../../modules/dashcam-stor
 import { getSettings, updateSettings, type DriveSettings } from './settings'
 import { toUri } from './storage-paths'
 import { t } from '../i18n'
+import { APP_NAME } from './variant'
 
 /**
  * Google Drive: conectarea contului și urcarea fișierelor (API-ul Drive prin HTTP).
@@ -16,9 +17,7 @@ import { t } from '../i18n'
 
 const SCOPE = 'https://www.googleapis.com/auth/drive.file'
 const FOLDER_MIME = 'application/vnd.google-apps.folder'
-export const DRIVE_FOLDER = 'IronGate Drive'
-/** numele folderului înainte ca aplicația să se numească IronGate Drive: îl redenumim, clipurile și linkurile rămân */
-const OLD_DRIVE_FOLDER = 'DashCam'
+export const DRIVE_FOLDER = APP_NAME
 
 const API = 'https://www.googleapis.com/drive/v3'
 const UPLOAD = 'https://www.googleapis.com/upload/drive/v3'
@@ -229,24 +228,17 @@ export async function driveFreeBytes(): Promise<number | null> {
 /** folderul IronGate Drive din rădăcina Drive (îl facem dacă lipsește sau a fost șters) */
 export async function ensureFolder(known?: string): Promise<string> {
   type Folder = { id: string; name?: string; trashed?: boolean }
-  const use = async (f: Folder) => {
-    // doar numele pus de noi: unul ales de om în Drive rămâne; dacă nu merge, folderul e bun și așa
-    if (f.name === OLD_DRIVE_FOLDER) await api('PATCH', `${API}/files/${f.id}?fields=id`, { name: DRIVE_FOLDER }).catch(() => {})
-    return f.id
-  }
   if (known) {
     try {
       const f = await api<Folder>('GET', `${API}/files/${known}?fields=id,name,trashed`)
-      if (!f.trashed) return await use(f)
+      if (!f.trashed) return f.id
     } catch (e) {
       if (!(e instanceof DriveError) || e.status !== 404) throw e
     }
   }
-  for (const name of [DRIVE_FOLDER, OLD_DRIVE_FOLDER]) {
-    const q = encodeURIComponent(`name='${name}' and mimeType='${FOLDER_MIME}' and trashed=false`)
-    const found = await api<{ files?: Folder[] }>('GET', `${API}/files?q=${q}&fields=files(id,name)&spaces=drive`)
-    if (found.files?.[0]) return use(found.files[0])
-  }
+  const q = encodeURIComponent(`name='${DRIVE_FOLDER}' and mimeType='${FOLDER_MIME}' and trashed=false`)
+  const found = await api<{ files?: Folder[] }>('GET', `${API}/files?q=${q}&fields=files(id,name)&spaces=drive`)
+  if (found.files?.[0]) return found.files[0].id
   const made = await api<{ id: string }>('POST', `${API}/files?fields=id`, { name: DRIVE_FOLDER, mimeType: FOLDER_MIME })
   return made.id
 }

@@ -1,6 +1,6 @@
 {
   "expo": {
-    "name": "IronGate Drive",
+    "name": "IronGate Moto",
     "slug": "dashcam",
     "version": "0.1.0",
     "orientation": "default",
@@ -8,12 +8,12 @@
     "userInterfaceStyle": "dark",
     "backgroundColor": "#000000",
     "ios": {
-      "bundleIdentifier": "com.dashcam.app",
+      "bundleIdentifier": "com.dashcam.moto",
       "supportsTablet": true,
       "requireFullScreen": true,
       "infoPlist": {
-        "NSCameraUsageDescription": "IronGate Drive uses the camera to record the road.",
-        "NSMicrophoneUsageDescription": "IronGate Drive records sound in the car, if you turn it on in a mode.",
+        "NSCameraUsageDescription": "IronGate Moto uses the camera to record the road.",
+        "NSMicrophoneUsageDescription": "IronGate Moto records sound on the bike, if you turn it on in a mode.",
         "UIBackgroundModes": [
           "location",
           "bluetooth-central"
@@ -32,21 +32,16 @@
             "UIApplicationShortcutItemType": "dashcam.save",
             "UIApplicationShortcutItemTitle": "Save clip",
             "UIApplicationShortcutItemIconType": "UIApplicationShortcutIconTypeBookmark"
-          },
-          {
-            "UIApplicationShortcutItemType": "dashcam.parking",
-            "UIApplicationShortcutItemTitle": "Parking mode",
-            "UIApplicationShortcutItemIconType": "UIApplicationShortcutIconTypeHome"
           }
         ],
-        "NSBluetoothAlwaysUsageDescription": "IronGate Drive connects to your OBD-II Bluetooth adapter to show engine data (RPM, temperature, voltage), and to your GoPro to record together with the phone.",
-        "NSLocalNetworkUsageDescription": "IronGate Drive shows the live image from your GoPro over the camera's Wi-Fi."
+        "NSBluetoothAlwaysUsageDescription": "IronGate Moto connects to your OBD-II Bluetooth adapter to show engine data (RPM, temperature, voltage), and to your GoPro to record together with the phone.",
+        "NSLocalNetworkUsageDescription": "IronGate Moto shows the live image from your GoPro over the camera's Wi-Fi."
       }
     },
     "android": {
-      "package": "com.dashcam.app",
+      "package": "com.dashcam.moto",
       "adaptiveIcon": {
-        "backgroundColor": "#101D2C",
+        "backgroundColor": "#1B1512",
         "foregroundImage": "./assets/android-icon-foreground.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
@@ -66,14 +61,14 @@
       [
         "expo-location",
         {
-          "locationWhenInUsePermission": "IronGate Drive uses GPS for speed, the clip route and the stamp on the video. During a trip it keeps recording the route while you use another app."
+          "locationWhenInUsePermission": "IronGate Moto uses GPS for speed, the clip route and the stamp on the video. During a trip it keeps recording the route while you use another app."
         }
       ],
       [
         "expo-media-library",
         {
-          "photosPermission": "IronGate Drive saves clips and photos to the gallery.",
-          "savePhotosPermission": "IronGate Drive saves clips and photos to the gallery.",
+          "photosPermission": "IronGate Moto saves clips and photos to the gallery.",
+          "savePhotosPermission": "IronGate Moto saves clips and photos to the gallery.",
           "granularPermissions": [
             "photo",
             "video"
@@ -83,7 +78,7 @@
       [
         "expo-sensors",
         {
-          "motionPermission": "IronGate Drive uses the accelerometer to detect impacts."
+          "motionPermission": "IronGate Moto uses the accelerometer to detect impacts."
         }
       ],
       "expo-video",

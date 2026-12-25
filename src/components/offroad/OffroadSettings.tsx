@@ -1,32 +1,18 @@
 import { Text } from 'react-native'
-import { askFinish, setOffroad } from '../../lib/offroad'
 import { type OffroadSettings, offroadTilt, updateSettings, useSettings } from '../../lib/settings'
 import { t as tr, useLang } from '../../i18n'
-import { ChoiceRow, colors, Section, TextButton, ToggleRow } from '../ui'
+import { ChoiceRow, colors, Section, ToggleRow } from '../ui'
 import { DataConfig } from './DataConfig'
 import { MapDownloads } from './MapDownloads'
 import { ThemeChoice } from './MapScreen'
 
 const ANGLES = [15, 20, 25, 30, 35, 40, 45].map((value) => ({ value, label: `${value}°` }))
 
-/** Setări → Condus → Offroad */
-export function OffroadSection({ onOpen }: { onOpen?: () => void }) {
+/** Setări → Offroad */
+export function OffroadSection() {
   useLang()
-  const s = useSettings()
-  const o = s.offroad
   return (
     <Section title={tr('Offroad')}>
-      <ToggleRow
-        label={tr('Mod Offroad')}
-        hint={tr('Se pornește și din Acces rapid. E separat de condus: drumul normal intră în pauză, iar traseul se înregistrează aparte, fără semne și limite de viteză. Se termină cu Încheie. Merge și cu altă aplicație deschisă sau cu ecranul stins; pe iPhone fără filmare.')}
-        value={o.enabled}
-        onChange={(on) => {
-          if (!on) return askFinish()
-          setOffroad(true)
-          onOpen?.()
-        }}
-      />
-      {o.enabled && onOpen && <TextButton title={tr('Deschide ecranul Offroad')} onPress={onOpen} />}
       <OffroadOptions />
     </Section>
   )
@@ -53,12 +39,6 @@ export function OffroadOptions({ onOpenObd }: { onOpenObd?: () => void }) {
           { value: 'free' as const, label: tr('În buzunar sau altundeva') },
         ]}
         onChange={(phoneIn) => set({ phoneIn })}
-      />
-      <ToggleRow
-        label={tr('Traseul pornește singur')}
-        hint={tr('La deschiderea ecranului Offroad. Îl închei tu, din același ecran.')}
-        value={o.autoTrack}
-        onChange={(autoTrack) => set({ autoTrack })}
       />
       <ToggleRow
         label={tr('Anunță obstacolele marcate')}

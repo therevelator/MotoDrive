@@ -41,10 +41,8 @@ jobs:
           node --experimental-strip-types tools/secrets/check_secrets.mts
           node --experimental-strip-types tools/live-page/check_public_links.mts
           node --experimental-strip-types tools/gopro/check_gopro.mts
+          node --experimental-strip-types tools/moto/check_moto.mts
           node --experimental-strip-types tools/parking/check_parking.mts
-          node --experimental-strip-types tools/signs-model/check_signs_load.mts
-          node --experimental-strip-types tools/signs-model/check_sign_filter.mts
-          node --experimental-strip-types tools/signs-model/check_sign_track.mts
       - name: Pagina Live (scriptul valid în ro și en)
         run: node tools/live-page/check_live_page.mjs
       - name: Scrieri de fișiere fără await
@@ -72,45 +70,15 @@ jobs:
       - name: Build APK (release, semnat cu cheia debug)
         working-directory: android
         run: ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a --no-daemon
-      - run: mv android/app/build/outputs/apk/release/app-release.apk IronGateDrive.apk
+      - run: mv android/app/build/outputs/apk/release/app-release.apk IronGateMoto.apk
       - name: Clasa căutată după nume a rămas în APK (altfel Live nu are imagine)
         run: |
-          mkdir -p /tmp/dex && unzip -qo IronGateDrive.apk 'classes*.dex' -d /tmp/dex
+          mkdir -p /tmp/dex && unzip -qo IronGateMoto.apk 'classes*.dex' -d /tmp/dex
           grep -aqF 'Landroidx/camera/view/PreviewView;' /tmp/dex/classes*.dex
       - uses: actions/upload-artifact@v4
         with:
-          name: IronGateDrive-android
-          path: IronGateDrive.apk
-
-  # Build de test: același cod cu Developer mode (EXPO_PUBLIC_DEV_TOOLS=1). Doar artefact al rulării,
-  # NU intră în release-ul public, deci cine descarcă aplicația nu are cum să ajungă la Developer mode.
-  android-test:
-    needs: typecheck
-    runs-on: ubuntu-latest
-    env:
-      EXPO_PUBLIC_DEV_TOOLS: '1'
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: 17
-      - uses: gradle/actions/setup-gradle@v4
-      - run: npm ci
-      - run: npx expo prebuild --platform android --no-install
-      - name: Build APK de test (Developer mode)
-        working-directory: android
-        run: ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a --no-daemon
-      - run: mv android/app/build/outputs/apk/release/app-release.apk IronGateDrive-test.apk
-      - uses: actions/upload-artifact@v4
-        with:
-          name: IronGateDrive-android-test
-          path: IronGateDrive-test.apk
-          retention-days: 14
+          name: IronGateMoto-android
+          path: IronGateMoto.apk
 
   ios:
     needs: typecheck
@@ -130,8 +98,8 @@ jobs:
         run: |
           set -o pipefail
           xcodebuild \
-            -workspace ios/IronGateDrive.xcworkspace \
-            -scheme IronGateDrive \
+            -workspace ios/IronGateMoto.xcworkspace \
+            -scheme IronGateMoto \
             -configuration Release \
             -sdk iphoneos \
             -destination 'generic/platform=iOS' \
@@ -141,12 +109,12 @@ jobs:
       - name: Împachetează IPA nesemnat (pentru Sideloadly / AltStore)
         run: |
           mkdir Payload
-          cp -R build/Build/Products/Release-iphoneos/IronGateDrive.app Payload/
-          zip -qry IronGateDrive-unsigned.ipa Payload
+          cp -R build/Build/Products/Release-iphoneos/IronGateMoto.app Payload/
+          zip -qry IronGateMoto-unsigned.ipa Payload
       - uses: actions/upload-artifact@v4
         with:
-          name: IronGateDrive-ios-unsigned
-          path: IronGateDrive-unsigned.ipa
+          name: IronGateMoto-ios-unsigned
+          path: IronGateMoto-unsigned.ipa
 
   release:
     # APK-ul se publică și dacă build-ul iOS pică
@@ -162,8 +130,8 @@ jobs:
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: build-${{ github.run_number }}
-          name: IronGate Drive build ${{ github.run_number }}
+          name: IronGate Moto build ${{ github.run_number }}
           make_latest: true
           files: |
-            IronGateDrive.apk
-            IronGateDrive-unsigned.ipa
+            IronGateMoto.apk
+            IronGateMoto-unsigned.ipa

@@ -2,26 +2,16 @@ import { type ComponentProps, type ReactNode, useEffect, useMemo, useState } fro
 import { Accelerometer, Barometer, Gyroscope, LightSensor, Magnetometer } from 'expo-sensors'
 import { POTHOLE_THRESHOLDS } from '../hooks/useDrivingSensors'
 import { Alert, Linking, Platform, Pressable, ScrollView, Share, StyleSheet, View } from 'react-native'
-import { dualUnsupportedReason, getBluetoothAudioDevices, live } from '../../modules/dashcam-storage/src'
+import { dualUnsupportedReason, live } from '../../modules/dashcam-storage/src'
 import { liveKey, liveUrls, linkLines, publicLinks, resetLiveKey } from '../hooks/useLive'
-import { DETECTION_KIND } from '../hooks/useParkingDetector'
-import { testBeep } from '../hooks/useSpeedAlert'
 import { thermalSteps } from '../hooks/useThermalGuard'
-import { selfTestSigns } from '../hooks/useSignRecognizer'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { useCameraDevices } from 'react-native-vision-camera'
 import { ChoiceRow, colors, FieldRow, Header, Row, SearchScope, Section, TextButton, ToggleRow } from '../components/ui'
 import type { ClipsTab } from './ClipsScreen'
-import { GAUGE_THEMES } from '../components/obd/Gauges'
 import { EvSlider } from '../components/ExposureControl'
 import { isDeckTheme, UI_THEMES } from '../components/hud'
-import { SENSITIVITY_LABELS } from '../components/Overlay'
-import { num } from '../i18n/hud'
 import { useDualPair } from '../hooks/useDualCamera'
-import { IMPACT_THRESHOLDS } from '../hooks/useImpact'
-import { BRAKE_THRESHOLDS } from '../hooks/useHardBrake'
-import { notify } from '../lib/events'
-import { formatDuration, listTrips } from '../lib/trip'
 import {
   DUAL_KEY,
   listCameraOptions,
@@ -33,14 +23,10 @@ import {
   supportedPresets,
 } from '../lib/cameras'
 import {
-  activeMode,
-  applyHudPreset,
   isDayNight,
   BITRATE_LEVELS,
   type Mode,
   newMode,
-  DECK_OBD_OPTIONS,
-  type GaugeTheme,
   TOP_BAR_OPTIONS,
   type TelegramEvent,
   updateMode,
@@ -56,25 +42,20 @@ import { queueDailySummary } from '../hooks/useTelegramWatch'
 import { ObdSection } from '../components/ObdSettings'
 import { GoproSection } from '../components/GoproSettings'
 import { DriveSection } from '../components/DriveSettings'
-import { SurveillanceSection } from '../components/SurveillanceSettings'
+import { APP_NAME } from '../lib/variant'
 import { OffroadSection } from '../components/offroad/OffroadSettings'
 import { PrivacySection } from '../components/PrivacySettings'
 import { Paths } from 'expo-file-system'
-import { setSignsAutoOff } from '../hooks/useSignsLoad'
 import { askWhoSees } from '../lib/liveAsk'
 import { DASH_TILES, dashTileOn } from '../components/CameraOff'
 import { useObd } from '../lib/obd/obd'
 import { metricLabel, METRICS, type ObdKey } from '../lib/obd/pids'
 import { APP_VERSION } from '../lib/appVersion'
 import { sendDebugLog } from '../lib/debugLogSend'
-import { androidVersionLabel, DEV_TOOLS, IS_OLD_ANDROID, SIGNS_SUPPORTED } from '../lib/device'
+import { androidVersionLabel, DEV_TOOLS, IS_OLD_ANDROID } from '../lib/device'
 import { useDevErrors, useDevMetrics } from '../lib/devMetrics'
 import { type FrameStatus, frameStatus, onFrameStatus, requestHorizon, vehicleFrame } from '../lib/telemetry'
-import { deleteSpeedMap, downloadSpeedMap, formatBuilt, type LastMatch, lookupRoad, setLastMatch, useLastMatch, useSpeedMapStatus } from '../lib/speedMap'
-import { ROAD_CLASS_RO } from '../lib/speedMapCore'
-import * as Location from 'expo-location'
 import { checkSystem, countBad } from '../lib/systemStatus'
-import { deleteSignsModel, downloadSignsModel, MODEL_VERSION, signsModelSize, useSignsModelStatus } from '../lib/signs'
 import { locale, N_, t as tr, useLang, LANGS } from '../i18n'
 import { Ionicons, Text, TextInput } from '../components/scaled'
 import { useScreenLayout } from '../hooks/useScreenLayout'
@@ -101,8 +82,6 @@ export type SettingsNav = {
   onBack: () => void
   onOpenStatus: () => void
   onOpenObd?: () => void
-  onOpenDrive?: () => void
-  onOpenOffroad?: () => void
   onOpenClips?: (tab: ClipsTab) => void
   /** App întreabă meniul la „înapoi” (butonul de sistem): true = l-a consumat meniul */
   backRef?: { current: (() => boolean) | null }
@@ -115,7 +94,7 @@ let lastPage: string | null = null
  * Meniul (hamburger) cu toate setările, pe zone și pagini. Portret: lista, apoi pagina cu „înapoi”.
  * Landscape și tabletă: lista în stânga, pagina în dreapta. Căutarea filtrează rândurile din toate paginile.
  */
-export function SettingsScreen({ onBack, onOpenStatus, onOpenObd, onOpenDrive, onOpenOffroad, onOpenClips, backRef }: SettingsNav) {
+export function SettingsScreen({ onBack, onOpenStatus, onOpenObd, onOpenClips, backRef }: SettingsNav) {
   useLang()
   const insets = useSafeAreaInsets()
   const { tablet, landscape, contentW } = useScreenLayout()
@@ -135,12 +114,7 @@ export function SettingsScreen({ onBack, onOpenStatus, onOpenObd, onOpenDrive, o
     {
       title: N_('Înregistrări'),
       pages: [
-        { id: 'c-journal', title: N_('Călătorii'), icon: 'map-outline', hint: N_('Jurnalul drumurilor, traseu, clipurile fiecărei călătorii'), go: clips('journal') },
-        { id: 'c-impact', title: N_('Impact'), icon: 'warning-outline', hint: N_('Clipuri salvate automat la impact'), go: clips('impact') },
-        { id: 'c-saved', title: N_('Salvate'), icon: 'bookmark-outline', hint: N_('Clipurile păstrate de tine, nu se șterg din buclă'), go: clips('saved') },
-        { id: 'c-loop', title: N_('Buclă'), icon: 'repeat-outline', hint: N_('Toate clipurile, în ordine cronologică'), go: clips('loop') },
-        { id: 'c-score', title: N_('Scor șofer'), icon: 'ribbon-outline', hint: N_('Cum ai condus, pe zile și călătorii'), go: clips('score') },
-        { id: 'c-potholes', title: N_('Gropi'), icon: 'alert-circle-outline', hint: N_('Harta gropilor simțite pe drum'), go: clips('potholes') },
+        { id: 'c-offroad', title: N_('Trasee și clipuri'), icon: 'map-outline', hint: N_('Traseele tale, cu rezumat și export, și clipurile filmate pe ele'), go: clips('offroad') },
       ],
     },
     {
@@ -155,24 +129,16 @@ export function SettingsScreen({ onBack, onOpenStatus, onOpenObd, onOpenDrive, o
       ],
     },
     {
-      title: N_('Condus'),
+      title: N_('Offroad'),
       pages: [
-        ...(onOpenDrive ? [{ id: 'dash', title: N_('Panou de bord'), icon: 'speedometer-outline' as IconName, hint: N_('Călătoria live, viteza, forța g, pe tot ecranul'), go: onOpenDrive }] : []),
-        { id: 'offroad', title: N_('Offroad'), icon: 'compass-outline', hint: N_('Harta offline, telefonul în suport, avertizări, ce se vede pe ecran'), render: () => <OffroadSection onOpen={onOpenOffroad} /> },
-        { id: 'driving', title: N_('Condus'), icon: 'car-outline', hint: N_('Frână bruscă, mod noapte automat, scor, rezumatul drumului'), render: () => <DrivingSection /> },
-        { id: 'alerts', title: N_('Alerte la condus'), icon: 'notifications-outline', hint: N_('Bip peste viteză, oboseală, condus agitat'), render: () => <AlertsSection /> },
-        { id: 'speedmap', title: N_('Limite de viteză din hartă'), icon: 'speedometer-outline', hint: N_('Harta offline cu limitele drumurilor'), render: () => <SpeedMapSection /> },
-        { id: 'signs', title: N_('Semne de circulație'), icon: 'stop-circle-outline', hint: N_('Recunoașterea semnelor din imagine'), render: () => <SignsSection /> },
+        { id: 'offroad', title: N_('Offroad'), icon: 'compass-outline', hint: N_('Harta offline, telefonul în suport, avertizări, ce se vede pe ecran'), render: () => <OffroadSection /> },
         { id: 'journal', title: N_('Jurnal de călătorie'), icon: 'book-outline', hint: N_('Ce se notează în jurnal și cât se păstrează'), render: () => <JournalSection /> },
       ],
     },
     {
-      title: N_('Parcare'),
+      title: N_('Live'),
       pages: [
-        { id: 'parking', title: N_('Parcare'), icon: 'shield-checkmark-outline', hint: N_('Detecție, alerte, ore liniștite, pauză între alerte'), render: () => <ParkingSection /> },
-        { id: 'surveillance', title: N_('Supraveghere'), icon: 'eye-outline', hint: N_('Când dai mașina altcuiva: Live, alerte, raport'), render: () => <SurveillanceSection /> },
         { id: 'live', title: N_('Live'), icon: 'radio-outline', hint: N_('Video, hartă și viteză de la distanță'), render: () => <LiveSection /> },
-        { id: 'autostart', title: N_('Pornire automată'), icon: 'flash-outline', hint: N_('Bluetooth-ul mașinii, alimentarea'), render: () => <AutoRecordSection /> },
       ],
     },
     {
@@ -194,7 +160,6 @@ export function SettingsScreen({ onBack, onOpenStatus, onOpenObd, onOpenDrive, o
       pages: [
         { id: 'language', title: N_('Limbă'), icon: 'language-outline', hint: LANGS.map((l) => l.label).join(' · '), render: () => <LanguageSection /> },
         { id: 'screen', title: N_('Ecran și temă'), icon: 'color-palette-outline', hint: N_('Temă, orientare, ecran aprins în călătorie'), render: () => (<><ScreenSection /><CameraOffSection /></>) },
-        { id: 'hud', title: N_('Pe ecranul camerei'), icon: 'eye-outline', hint: N_('Viteză, GPS, zoom, forța g, widgeturi OBD, poziții'), render: () => (<><HudSection /><ObdLayoutSection /></>) },
         { id: 'battery', title: N_('Economisire baterie'), icon: 'battery-half-outline', hint: N_('Ecranul în călătorie, luminozitate redusă când nu-l atingi'), render: () => <BatterySection /> },
       ],
     },
@@ -219,7 +184,7 @@ export function SettingsScreen({ onBack, onOpenStatus, onOpenObd, onOpenDrive, o
         { id: 'cameras', title: N_('Camerele telefonului'), icon: 'aperture-outline', hint: N_('Ce camere și rezoluții are telefonul'), render: () => (<><OldAndroidSection /><CameraInfo /></>) },
         ...(DEV_TOOLS ? [{ id: 'dev', title: N_('Developer mode'), icon: 'construct-outline' as IconName, hint: N_('Doar în build-ul de test'), render: () => <DevSection /> }] : []),
         { id: 'log', title: N_('Trimite logul'), icon: 'bug-outline', hint: N_('Mail cu ce a făcut aplicația în ultimele 7 zile, ca să putem găsi o problemă'), go: () => void sendDebugLog() },
-        { id: 'about', title: N_('Despre'), icon: 'information-circle-outline', hint: `IronGate Drive ${APP_VERSION}`, render: () => <AboutSection /> },
+        { id: 'about', title: N_('Despre'), icon: 'information-circle-outline', hint: `${APP_NAME} ${APP_VERSION}`, render: () => <AboutSection /> },
       ],
     },
   ]
@@ -399,9 +364,9 @@ function ModesSection() {
   const [editing, setEditing] = useState<string | null>(null)
   return (
     <Section title={tr('Moduri')}>
-      {s.modes.map((m) => (
+      {s.modes.filter((m) => !m.isParking).map((m) => (
         <View key={m.id}>
-          <Pressable style={styles.modeRow} onPress={() => (m.isParking && s.offroad.enabled ? noOffroadParking() : updateSettings((x) => ({ ...x, activeModeId: m.id })))}>
+          <Pressable style={styles.modeRow} onPress={() => updateSettings((x) => ({ ...x, activeModeId: m.id }))}>
             <View style={[styles.radio, s.activeModeId === m.id && styles.radioOn]} />
             <Text style={styles.modeName}>{tr(m.name)}</Text>
             <View style={{ flex: 1 }} />
@@ -648,161 +613,6 @@ function CameraOffSection() {
 }
 const COMMON_OBD: ObdKey[] = ['rpm', 'speed', 'coolant', 'load', 'throttle', 'fuelLevel', 'fuelRate', 'intake', 'ambient', 'oilTemp', 'map', 'maf', 'moduleVoltage', 'adapterVoltage', 'hybridBattery']
 
-const HUD_PRESET_OPTIONS = [
-  { value: 'drive' as const, label: 'Drive' },
-  { value: 'telemetry' as const, label: 'Telemetry' },
-  { value: 'custom' as const, label: 'Custom' },
-]
-
-function HudSection() {
-  useLang()
-  const s = useSettings()
-  return (
-    <Section title={tr('Pe ecranul camerei')}>
-      <ChoiceRow
-        label={tr('HUD')}
-        hint={tr('Drive: doar ce contează la condus (viteză, limită, max 2 widgeturi OBD, stare compactă, zoom ca pastilă) · Telemetry: tot (forța g, coordonate, telemetrie, toate widgeturile) · Custom: alegi tu mai jos. Orice opțiune schimbată de mână trece pe Custom.')}
-        value={s.hudPreset}
-        options={HUD_PRESET_OPTIONS}
-        onChange={applyHudPreset}
-      />
-      <ToggleRow
-        label={tr('Stare compactă')}
-        hint={tr('Linia de stare devine puncte colorate (text doar când ceva nu e în regulă, tap = detalii), iar zoom-ul o pastilă care se deschide la atingere')}
-        value={s.hudCompact}
-        onChange={(v) => updateSettings((x) => ({ ...x, hudCompact: v }))}
-      />
-      <ToggleRow
-        label={tr('Butonul Alerte mic, doar pictograma')}
-        value={s.quickCollapsed}
-        onChange={(v) => updateSettings((x) => ({ ...x, quickCollapsed: v }))}
-      />
-      <ChoiceRow
-        label={tr('Widgeturi OBD pe ecran')}
-        value={s.obdHudMax ?? 0}
-        options={[
-          { value: 2, label: '2' },
-          { value: 4, label: '4' },
-          { value: 0, label: tr('Toate') },
-        ]}
-        onChange={(v) => updateSettings((x) => ({ ...x, obdHudMax: v || null }))}
-      />
-      <ToggleRow label={tr('Viteza GPS pe ecran')} value={s.showSpeed} onChange={(v) => updateSettings((x) => ({ ...x, showSpeed: v }))} />
-      <ChoiceRow
-        label={tr('Unitate viteză')}
-        value={s.speedUnit}
-        options={[
-          { value: 'kmh', label: 'km/h' },
-          { value: 'mph', label: 'mph' },
-        ]}
-        onChange={(v) => updateSettings((x) => ({ ...x, speedUnit: v }))}
-      />
-      <ToggleRow
-        label={tr('Coordonate GPS pe ecran')}
-        hint={tr('Latitudine, longitudine și precizia semnalului')}
-        value={s.showGps}
-        onChange={(v) => updateSettings((x) => ({ ...x, showGps: v }))}
-      />
-      <ToggleRow
-        label={tr('Butoane de zoom pe ecran')}
-        hint={tr('Treptele 0,6x / 1x / 2x… în dreapta, doar pe camerele care au zoom. Zoom-ul cu două degete merge oricum și nu oprește înregistrarea.')}
-        value={s.zoomButtons}
-        onChange={(v) => updateSettings((x) => ({ ...x, zoomButtons: v }))}
-      />
-      <ToggleRow
-        label={tr('Accelerometru (g) pe ecran')}
-        hint={tr('Forța g live, maximul din ultimele 5 secunde și pragul de impact. Atingerea lui schimbă sensibilitatea.')}
-        value={s.showGForce}
-        onChange={(v) => updateSettings((x) => ({ ...x, showGForce: v }))}
-      />
-      <ChoiceRow
-        label={tr('Sensibilitate impact (mod {name})', { name: tr(activeMode(s).name) })}
-        hint={
-          activeMode(s).impactSensitivity
-            ? tr('Salvează automat clipul la o lovitură peste {0}g pe orizontală. Gropile, frânele și telefonul luat în mână nu contează.', { 0: IMPACT_THRESHOLDS[activeMode(s).impactSensitivity] })
-            : tr('Detecția de impact e oprită')
-        }
-        value={activeMode(s).impactSensitivity}
-        options={([0, 1, 2, 3] as const).map((v) => ({
-          value: v,
-          label: v ? `${tr(SENSITIVITY_LABELS[v])} (≥${num(IMPACT_THRESHOLDS[v])} g)` : SENSITIVITY_LABELS[v],
-        }))}
-        onChange={(impactSensitivity) => updateMode(activeMode(s).id, { impactSensitivity })}
-      />
-      <Row
-        label={tr('Poziția camerei din față (Spate + Față)')}
-        hint={s.pipPos?.portrait || s.pipPos?.landscape ? tr('Mutată de tine, salvată separat pentru portret și landscape') : tr('Locul implicit al temei. O muți trăgând de ea pe ecran.')}
-      >
-        {s.pipPos?.portrait || s.pipPos?.landscape ? (
-          <TextButton title={tr('Resetează')} onPress={() => updateSettings((x) => ({ ...x, pipPos: undefined }))} />
-        ) : null}
-      </Row>
-    </Section>
-  )
-}
-
-/** Widgeturile OBD de pe ecranul camerei: aceleași opțiuni ca pe ecranul OBD, salvate în setări. */
-function ObdLayoutSection() {
-  useLang()
-  const s = useSettings()
-  const o = s.obd
-  const set = (patch: Partial<typeof o>) => updateSettings((x) => ({ ...x, obd: { ...x.obd, ...patch } }))
-  if (!o.enabled) return null
-  return (
-    <Section title={tr('Widgeturi OBD pe ecran')}>
-      <ToggleRow
-        label={tr('Widgeturile OBD pe ecranul principal')}
-        hint={tr('Valorile afișate se aleg pe ecranul OBD (pioneza de pe fiecare grafic). Butonul OBD de pe ecranul camerei le ascunde sau le arată.')}
-        value={o.showInHud}
-        onChange={(showInHud) => set({ showInHud })}
-      />
-      {isDeckTheme(s.uiTheme) && (
-        <>
-          <ChoiceRow
-            label={tr('Zona de jos cu OBD conectat')}
-            hint={tr('Cât vin date de la mașină, valorile OBD iau locul busolei, călătoriei și sistemului. Butonul INFO / OBD din panou le schimbă pe loc. La temele cu ceasuri, turația trece pe ceasul din dreapta, iar restul valorilor apar pe rânduri în plus.')}
-            value={o.deck}
-            options={DECK_OBD_OPTIONS.map((x) => ({ value: x.value, label: tr(x.label) }))}
-            onChange={(deck) => set({ deck })}
-          />
-          <ChoiceRow
-            label={tr('Câte valori OBD jos')}
-            hint={tr('Întâi cele alese pe ecranul OBD, apoi cele uzuale pe care le are mașina')}
-            value={o.deckCount}
-            options={([4, 6, 8] as const).map((v) => ({ value: v, label: String(v) }))}
-            onChange={(deckCount) => set({ deckCount })}
-          />
-        </>
-      )}
-      <ChoiceRow
-        label={tr('Poziție')}
-        value={o.widgetPos ?? 'top'}
-        options={[
-          { value: 'top' as const, label: tr('Sus, sub stare') },
-          { value: 'left' as const, label: tr('Coloană stânga') },
-          { value: 'right' as const, label: tr('Coloană dreapta') },
-        ]}
-        onChange={(widgetPos) => set({ widgetPos })}
-      />
-      <ChoiceRow
-        label={tr('Aspect')}
-        value={o.widgetStyle ?? 'gauges'}
-        options={[
-          { value: 'gauges' as const, label: tr('Indicatoare') },
-          { value: 'bars' as const, label: tr('Bare') },
-          { value: 'numbers' as const, label: tr('Cifre') },
-        ]}
-        onChange={(widgetStyle) => set({ widgetStyle })}
-      />
-      <ChoiceRow
-        label={tr('Temă indicatoare')}
-        value={o.gaugeTheme}
-        options={(Object.keys(GAUGE_THEMES) as GaugeTheme[]).map((id) => ({ value: id, label: tr(GAUGE_THEMES[id].label) }))}
-        onChange={(gaugeTheme) => set({ gaugeTheme })}
-      />
-    </Section>
-  )
-}
 
 function OldAndroidSection() {
   useLang()
@@ -821,7 +631,7 @@ function AboutSection() {
   useLang()
   return (
     <Section title={tr('Despre')}>
-      <Row label={tr('Versiune')} hint={`IronGate Drive ${APP_VERSION}`} />
+      <Row label={tr('Versiune')} hint={`${APP_NAME} ${APP_VERSION}`} />
       <Row label={tr('Sistem')} hint={Platform.OS === 'android' ? androidVersionLabel() : `iOS ${Platform.Version}`} />
       <Pressable onPress={() => Linking.openURL('https://irongate.ie/dashcam/privacy-policy').catch(() => {})}>
         <Row label={tr('Politica de confidențialitate')} hint="irongate.ie" />
@@ -987,130 +797,6 @@ function ModeEditor({ mode, canDelete, onDone }: { mode: Mode; canDelete: boolea
         )}
       </View>
     </View>
-  )
-}
-
-function DrivingSection() {
-  useLang()
-  const s = useSettings()
-  const mph = s.speedUnit === 'mph'
-  const trips = useMemo(() => listTrips().slice(0, 5), [])
-  return (
-    <Section title={tr('Condus')}>
-      <ChoiceRow
-        label={tr('Frânare bruscă')}
-        hint={tr('Din accelerometru, confirmată de scăderea vitezei din GPS. Se notează în călătorie și la scor; clipul nu se salvează.')}
-        value={s.hardBrakeSensitivity}
-        options={([0, 1, 2, 3] as const).map((v) => ({
-          value: v,
-          label: v ? ['', tr('Mică'), tr('Medie'), tr('Mare')][v] : tr('Oprit'),
-          detail: v ? `${BRAKE_THRESHOLDS[v]}g` : undefined,
-        }))}
-        onChange={(hardBrakeSensitivity) => updateSettings((x) => ({ ...x, hardBrakeSensitivity }))}
-      />
-      <ToggleRow
-        label={tr('Mod noapte automat')}
-        hint={
-          Platform.OS === 'android'
-            ? tr('Comută automat între modurile Zi și Noapte după senzorul de lumină (sau după soare, din GPS, dacă telefonul nu are senzor). Un mod ales manual rămâne activ până la următoarea schimbare de lumină.')
-            : tr('Comută automat între modurile Zi și Noapte după apus / răsărit (din GPS și oră). Un mod ales manual rămâne activ până la următoarea schimbare.')
-        }
-        value={s.autoNight}
-        onChange={(autoNight) => updateSettings((x) => ({ ...x, autoNight }))}
-      />
-      <ToggleRow
-        label={tr('Rezumat la final de călătorie')}
-        hint={tr('Distanță, durată, viteză medie și maximă, impacturi și frânări bruște, când oprești înregistrarea.')}
-        value={s.tripSummary}
-        onChange={(tripSummary) => updateSettings((x) => ({ ...x, tripSummary }))}
-      />
-      <ToggleRow
-        label={tr('Accelerări bruște și viraje strânse')}
-        hint={tr('Din accelerometru și giroscop (Setări → Senzori); fără ei, din GPS: +0,3 g într-o secundă, respectiv accelerație laterală peste ~0,4 g.')}
-        value={s.tripStats.drivingEvents}
-        onChange={(drivingEvents) => updateSettings((x) => ({ ...x, tripStats: { ...x.tripStats, drivingEvents } }))}
-      />
-      <ToggleRow
-        label={tr('Timp peste limita de pe semne')}
-        hint={tr('Timpul petrecut peste limita recunoscută și depășirea maximă (necesită recunoașterea semnelor).')}
-        value={s.tripStats.overLimit}
-        onChange={(overLimit) => updateSettings((x) => ({ ...x, tripStats: { ...x.tripStats, overLimit } }))}
-      />
-      <ToggleRow
-        label={tr('Urcare / coborâre')}
-        value={s.tripStats.elevation}
-        onChange={(elevation) => updateSettings((x) => ({ ...x, tripStats: { ...x.tripStats, elevation } }))}
-      />
-      <ToggleRow
-        label={tr('Scor de condus')}
-        hint={tr('0–100: scade la impacturi, frânări și accelerări bruște, viraje strânse și timp peste limită.')}
-        value={s.tripStats.score}
-        onChange={(score) => updateSettings((x) => ({ ...x, tripStats: { ...x.tripStats, score } }))}
-      />
-      {trips.length > 0 && (
-        <Row
-          label={tr('Ultimele călătorii')}
-          hint={trips
-            .map((t) => {
-              const d = new Date(t.start).toLocaleString(locale(), { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })
-              const dist = mph ? `${(t.distance / 1609.34).toFixed(1)} mi` : `${(t.distance / 1000).toFixed(1)} km`
-              const max = Math.round(mph ? t.maxSpeed * 2.23694 : t.maxSpeed * 3.6)
-              const ev = t.impacts + t.brakes
-              return `${d} · ${dist} · ${formatDuration(t.end - t.start)} · max ${max}${ev ? ` · ⚠️ ${ev}` : ''}`
-            })
-            .join('\n')}
-        />
-      )}
-    </Section>
-  )
-}
-
-function AlertsSection() {
-  useLang()
-  const s = useSettings()
-  const mph = s.speedUnit === 'mph'
-  const values = mph ? [0, 30, 45, 55, 65, 75, 85] : [0, 50, 70, 90, 100, 110, 130, 150]
-  // setarea e mereu în km/h; în mph afișăm și alegem în mph
-  const current = mph ? Math.round(s.speedAlertKmh / 1.609) : s.speedAlertKmh
-  return (
-    <Section title={tr('Alerte la condus')}>
-      <ToggleRow
-        label={tr('Alerte oprite')}
-        hint={tr('Același comutator ca butonul Alerte de pe ecranul principal: fără bip de viteză, fără alerta de oboseală și fără mesaje Telegram (nici din Parcare) până le repornești. Rezumatele de călătorie și ale zilei pleacă în continuare.')}
-        value={s.alertsMuted}
-        onChange={(alertsMuted) => updateSettings((x) => ({ ...x, alertsMuted }))}
-      />
-      <ChoiceRow
-        label={tr('Bip peste viteza')}
-        hint={tr('Un bip scurt când treci de limită, repetat la câteva secunde cât timp rămâi peste. Fără voce.')}
-        value={values.includes(current) ? current : 0}
-        options={values.map((v) => ({ value: v, label: v ? `${v} ${mph ? 'mph' : 'km/h'}` : tr('Oprit') }))}
-        onChange={(v) => updateSettings((x) => ({ ...x, speedAlertKmh: mph ? Math.round(v * 1.609) : v }))}
-      />
-      <View style={styles.modeActions}>
-        <TextButton title={tr('Ascultă bipul')} onPress={testBeep} />
-      </View>
-      <ToggleRow
-        label={tr('Alertă de oboseală')}
-        hint={tr('Un mesaj pe ecran și un singur bip după perioada aleasă de condus fără pauză. Nu se repetă; după o pauză (butonul Parcare) numărătoarea o ia de la zero.')}
-        value={s.fatigue.enabled}
-        onChange={(enabled) => updateSettings((x) => ({ ...x, fatigue: { ...x.fatigue, enabled } }))}
-      />
-      {s.fatigue.enabled && (
-        <ChoiceRow
-          label={tr('După')}
-          value={s.fatigue.afterMin}
-          options={[90, 120, 150, 180].map((v) => ({ value: v, label: v % 60 ? `${Math.floor(v / 60)} h ${v % 60} min` : `${v / 60} h` }))}
-          onChange={(afterMin) => updateSettings((x) => ({ ...x, fatigue: { ...x.fatigue, afterMin } }))}
-        />
-      )}
-      <ToggleRow
-        label={tr('Semn de condus mai agitat')}
-        hint={tr('Un semn mic pe ecran, fără sunet, când în ultima jumătate de oră apar mult mai multe frânări, accelerări sau viraje bruște decât la începutul drumului. Apare doar după o oră de condus.')}
-        value={s.fatigue.agitation}
-        onChange={(agitation) => updateSettings((x) => ({ ...x, fatigue: { ...x.fatigue, agitation } }))}
-      />
-    </Section>
   )
 }
 
@@ -1304,316 +990,6 @@ function PlatesSection() {
   )
 }
 
-function SpeedMapSection() {
-  useLang()
-  const s = useSettings()
-  const m = s.speedMap
-  const status = useSpeedMapStatus()
-  const [updating, setUpdating] = useState(false)
-  const set = (patch: Partial<typeof m>) => updateSettings((x) => ({ ...x, speedMap: { ...x.speedMap, ...patch } }))
-  const statusText =
-    status.state === 'ready'
-      ? tr('Harta e pe telefon ({0}, {1} drumuri, date OSM din {2}). Merge fără internet.', { 0: formatBytes(status.size), 1: status.ways.toLocaleString(locale()), 2: formatBuilt(status.built) })
-      : status.state === 'downloading'
-        ? tr('Se descarcă harta…')
-        : status.state === 'error'
-          ? tr('Descărcarea a eșuat: {message}', { message: status.message })
-          : tr('Harta României se descarcă o singură dată (câteva zeci de MB, recomandat pe Wi-Fi).')
-  return (
-    <Section title={tr('Limite de viteză din hartă')}>
-      <ToggleRow
-        label={tr('Folosește limita din hartă')}
-        hint={tr('Limita drumului pe care mergi, după GPS, din OpenStreetMap: nu depinde de cameră, deci funcționează și noaptea, pe orice versiune de Android. Unde harta nu are limita pusă, se folosește cea legală (localitate 50, drum național 90, drum european / expres 100, autostradă 130), afișată cu „~”. Ordinea: limita pusă în hartă, apoi semnul citit de cameră, apoi limita estimată.')}
-        value={m.enabled}
-        onChange={(enabled) => {
-          set({ enabled })
-          if (enabled && status.state !== 'ready') void downloadSpeedMap()
-        }}
-      />
-      <ToggleRow
-        label={tr('Bip după limita din hartă')}
-        hint={tr('Bipul de viteză folosește limita drumului (plus toleranța de la Semne de circulație), nu doar valoarea fixă.')}
-        value={m.alert}
-        onChange={(alert) => set({ alert })}
-      />
-      <ToggleRow
-        label={tr('Și limitele estimate')}
-        hint={tr('Bip și pe drumurile unde limita e dedusă din tipul drumului (afișată cu „~”). Oprit: bip doar unde limita e pusă explicit în hartă.')}
-        value={m.useEstimated}
-        onChange={(useEstimated) => set({ useEstimated })}
-      />
-      <Row label={tr('Harta')} hint={statusText} />
-      {status.state === 'ready' && <SpeedMapCheck />}
-      <View style={styles.modeActions}>
-        {status.state === 'ready' ? (
-          <>
-            <TextButton
-              title={updating ? tr('Se actualizează…') : tr('Actualizează harta')}
-              onPress={() => {
-                if (updating) return
-                setUpdating(true)
-                downloadSpeedMap()
-                  .catch((e) => Alert.alert(tr('Harta limitelor'), (e as Error).message))
-                  .finally(() => setUpdating(false))
-              }}
-            />
-            <TextButton title={tr('Șterge harta')} danger onPress={deleteSpeedMap} />
-          </>
-        ) : (
-          <TextButton
-            title={status.state === 'downloading' ? tr('Se descarcă…') : tr('Descarcă harta')}
-            onPress={() => void downloadSpeedMap()}
-          />
-        )}
-      </View>
-    </Section>
-  )
-}
-
-function matchText(m: LastMatch | null): string {
-  if (!m) return tr('Încă nicio verificare.')
-  const age = Math.round((Date.now() - m.at) / 1000)
-  const when = age < 5 ? tr('acum') : age < 120 ? tr('acum {age} s', { age }) : tr('acum {0} min', { 0: Math.round(age / 60) })
-  const acc = m.accuracy != null ? `, GPS ±${Math.round(m.accuracy)} m` : ''
-  if (!m.hit) return tr('Niciun drum din hartă la mai puțin de 45 m ({when}{acc}).', { when, acc })
-  const h = m.hit
-  const lim = h.limit ? `${h.limit} km/h ${h.explicit ? tr('(din hartă)') : tr('(estimată)')}` : tr('limită necunoscută')
-  return tr('{road}{urban}: {lim}, la {dist} m ({when}{acc}).', { road: tr(ROAD_CLASS_RO[h.cls] ?? h.cls), urban: h.urban ? tr(', în localitate') : '', lim, dist: Math.round(h.dist), when, acc })
-}
-
-/** Ce limită găsește harta la poziția curentă: din camera pornită sau verificată aici, la cerere. */
-function SpeedMapCheck() {
-  useLang()
-  const last = useLastMatch()
-  const [busy, setBusy] = useState(false)
-  const [err, setErr] = useState('')
-  const check = async () => {
-    setBusy(true)
-    setErr('')
-    try {
-      const perm = await Location.getForegroundPermissionsAsync()
-      if (perm.status !== 'granted') throw new Error(tr('Aplicația nu are acces la locație.'))
-      const pos = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High })
-      const { latitude, longitude, accuracy } = pos.coords
-      const maxDist = Math.max(20, Math.min(45, (accuracy ?? 15) * 1.5))
-      const hit = await lookupRoad(latitude, longitude, null, maxDist)
-      setLastMatch({ at: Date.now(), lat: latitude, lon: longitude, accuracy: accuracy ?? null, hit })
-    } catch (e) {
-      setErr((e as Error).message ?? String(e))
-    } finally {
-      setBusy(false)
-    }
-  }
-  return (
-    <>
-      <Row label={tr('Limita la poziția curentă')} hint={err ? tr('Verificarea nu a mers: {err}', { err }) : matchText(last)} />
-      <View style={styles.modeActions}>
-        <TextButton title={busy ? tr('Se verifică…') : tr('Verifică aici')} onPress={() => !busy && void check()} />
-      </View>
-    </>
-  )
-}
-
-function SignsSection() {
-  useLang()
-  const s = useSettings()
-  const status = useSignsModelStatus()
-  const [testing, setTesting] = useState(false)
-  const [test, setTest] = useState<{ ok: boolean; text: string } | null>(null)
-  const set = (patch: Partial<typeof s.signs>) => updateSettings((x) => ({ ...x, signs: { ...x.signs, ...patch } }))
-  if (!SIGNS_SUPPORTED) {
-    return (
-      <Section title={tr('Semne de circulație')}>
-        <Row
-          label={tr('Indisponibil pe acest telefon')}
-          hint={tr('Recunoașterea semnelor rulează o rețea neuronală pe fiecare cadru și cere Android 8 sau mai nou. Telefonul are {0}.', { 0: androidVersionLabel() })}
-        />
-      </Section>
-    )
-  }
-  const statusText =
-    status.state === 'ready'
-      ? tr('Modelul v{version} e pe telefon ({0}), funcționează fără internet.{1}', { version: status.version, 0: formatBytes(signsModelSize()), 1: status.updating ? tr(' Versiunea nouă se descarcă în fundal…') : status.version < MODEL_VERSION ? tr(' Versiunea {MODEL_VERSION} (mai multe semne) se ia singură când e publicată.', { MODEL_VERSION }) : tr(' La pornirea aplicației se verifică dacă a apărut unul mai nou.') })
-      : status.state === 'downloading'
-        ? tr('Se descarcă modelul…')
-        : status.state === 'error'
-          ? tr('Descărcarea a eșuat: {message}', { message: status.message })
-          : tr('Modelul (~15 MB) se descarcă o singură dată când pornești funcția.')
-  return (
-    <Section title={tr('Semne de circulație')}>
-      <ToggleRow
-        label={tr('Recunoaște semnele')}
-        hint={tr('Model local, pe telefon: limitele de viteză, stop, cedează, interzis etc. (semne europene). Apar ca pictograme mari pe ecran și rămân afișate până la următorul semn. Funcționează în mers, doar pe camera din spate (și în Spate+Față, din imaginea preview-ului), nu în parcare. Cu o singură cameră, cât timp e activă nu se pot face fotografii.')}
-        value={s.signs.enabled}
-        onChange={(enabled) => {
-          setSignsAutoOff(false)
-          set({ enabled })
-          if (enabled && status.state !== 'ready') void downloadSignsModel()
-        }}
-      />
-      <ToggleRow
-        label={tr('Limita de pe semn comparată cu viteza')}
-        hint={tr('Bipul de viteză folosește limita recunoscută (nu doar valoarea fixă de la Alertă de viteză), iar semnul de pe ecran se colorează când o depășești.')}
-        value={s.signs.limitAlert}
-        onChange={(limitAlert) => set({ limitAlert })}
-      />
-      <ToggleRow
-        label={tr('Mod diagnostic')}
-        hint={tr('Afișează peste imagine zonele detectate de model, cu scorurile (verde = semn recunoscut, galben = sub prag), plus starea (rulează / de ce nu), ritmul și erorile.')}
-        value={!!s.signs.debug}
-        onChange={(debug) => set({ debug })}
-      />
-      <ChoiceRow
-        label={tr('Toleranță peste limită')}
-        value={s.signs.limitTolerance}
-        options={[0, 3, 5, 10].map((v) => ({ value: v, label: v ? `+${v} km/h` : 'Exact' }))}
-        onChange={(limitTolerance) => set({ limitTolerance })}
-      />
-      <Row label={tr('Model')} hint={statusText} />
-      {test && <Row label={test.ok ? tr('Autotest: OK') : tr('Autotest: nefuncțional')} hint={test.text} />}
-      <View style={styles.modeActions}>
-        {status.state === 'ready' ? (
-          <>
-            <TextButton
-              title={testing ? tr('Se testează…') : tr('Testează modelul')}
-              onPress={() => {
-                if (testing) return
-                setTesting(true)
-                setTest(null)
-                void selfTestSigns().then((r) => {
-                  setTest(r)
-                  setTesting(false)
-                })
-              }}
-            />
-            <TextButton title={tr('Șterge modelul')} danger onPress={deleteSignsModel} />
-          </>
-        ) : (
-          <TextButton
-            title={status.state === 'downloading' ? tr('Se descarcă…') : tr('Descarcă acum')}
-            onPress={() => void downloadSignsModel()}
-          />
-        )}
-      </View>
-    </Section>
-  )
-}
-
-function ParkingSection() {
-  useLang()
-  const s = useSettings()
-  const p = s.parking
-  const set = (patch: Partial<typeof p>) => updateSettings((x) => ({ ...x, parking: { ...x.parking, ...patch } }))
-  return (
-    <Section title={tr('Parcare')}>
-      <ChoiceRow
-        label={tr('Trece singur pe Parcare')}
-        hint={tr('La condus, după atâta timp pe loc (0 km/h). Când mașina pleacă din nou, ecranul se aprinde și filmează în modul de condus ales, Zi sau Noapte. La deschiderea aplicației nu pornește nimic singur.')}
-        value={p.autoMin}
-        options={[...[3, 5, 10, 15].map((v) => ({ value: v, label: `${v} min` })), { value: 0, label: tr('Niciodată') }]}
-        onChange={(autoMin) => set({ autoMin })}
-      />
-      <ChoiceRow
-        label={tr('Butonul Parcare: drumul continuă dacă reiei în')}
-        hint={tr('Butonul Parcare de pe ecranul principal pornește supravegherea (restaurant, benzinărie). Dacă apeși Reia condusul în acest interval, călătoria continuă și oprirea apare doar ca pauză. După interval, următorul drum e o călătorie nouă.')}
-        value={p.resumeMin}
-        options={[10, 20, 30, 45, 60].map((v) => ({ value: v, label: `${v} min` }))}
-        onChange={(resumeMin) => set({ resumeMin })}
-      />
-      <ChoiceRow
-        label={tr('Loc pentru clipurile din parcare')}
-        hint={tr('Când nu mai încap, cele mai vechi se șterg singure. Clipurile din parcare salvate de tine (semnul de carte) rămân.')}
-        value={p.maxGb}
-        options={[2, 5, 10, 20, 50].map((v) => ({ value: v, label: `${v} GB` }))}
-        onChange={(maxGb) => set({ maxGb })}
-      />
-      <ToggleRow
-        label={tr('Detecție {DETECTION_KIND}', { DETECTION_KIND: tr(DETECTION_KIND) })}
-        hint={
-          Platform.OS === 'ios'
-            ? tr('Pornește înregistrarea (ambele camere, dacă se poate) când o persoană stă în fața camerei.')
-            : tr('Pornește înregistrarea (ambele camere, dacă se poate) la mișcare continuă în fața camerei. Pe Android camera nu oferă detecție de persoane, de aceea se folosește detecția de mișcare.')
-        }
-        value={p.detection}
-        onChange={(detection) => set({ detection })}
-      />
-      <ChoiceRow
-        label={tr('Alertă când cineva stă lângă mașină de cel puțin')}
-        value={p.presenceSec}
-        options={[5, 8, 15, 30].map((v) => ({ value: v, label: `${v}s` }))}
-        onChange={(presenceSec) => set({ presenceSec })}
-      />
-      <ChoiceRow
-        label={tr('Sensibilitate detecție')}
-        value={p.sensitivity}
-        options={[
-          { value: 1 as const, label: tr('Mică') },
-          { value: 2 as const, label: tr('Medie') },
-          { value: 3 as const, label: tr('Mare') },
-        ]}
-        onChange={(sensitivity) => set({ sensitivity })}
-      />
-      <ToggleRow
-        label={tr('Mișcarea telefonului pornește înregistrarea')}
-        hint={tr('Accelerometrul simte când mașina se înclină (cineva se sprijină, se deschide o ușă, o ridică cineva), se zgâlțâie sau primește un șoc. Înclinarea și șocul dau alertă; o zdruncinare scurtă (vânt, ușa mașinii de alături) doar înregistrează. Sensibilitatea de mai sus contează și aici. Funcționează și fără detecția din imagine, inclusiv pe telefoanele vechi.')}
-        value={p.motion}
-        onChange={(motion) => set({ motion })}
-      />
-      <ToggleRow
-        label={tr('Alertă și la mișcare la distanță')}
-        hint={tr('Oprit: trecătorii și mașinile de pe stradă pornesc doar înregistrarea pe telefon, fără mesaj. Alerta vine când cineva stă lângă mașină, o înclină sau o lovește, ori când mișcarea din cadru vine împreună cu o zdruncinare a mașinii.')}
-        value={p.alertFar}
-        onChange={(alertFar) => set({ alertFar })}
-      />
-      <ChoiceRow
-        label={tr('Pauză între alerte')}
-        hint={tr('După o alertă, ce mai apare în pauză se strânge într-un singur mesaj fără sunet, la final. Loviturile (impact, șoc) trimit alertă imediat, chiar și în pauză.')}
-        value={p.alertCooldownMin}
-        options={[2, 5, 10, 20, 30].map((v) => ({ value: v, label: `${v} min` }))}
-        onChange={(alertCooldownMin) => set({ alertCooldownMin })}
-      />
-      <ToggleRow
-        label={tr('Ore liniștite')}
-        hint={tr('Între {from}:00 și {to}:00 alertele vin fără sunet; loviturile vin în continuare cu sunet.', { from: p.quietHours.from, to: p.quietHours.to })}
-        value={p.quietHours.enabled}
-        onChange={(enabled) => set({ quietHours: { ...p.quietHours, enabled } })}
-      />
-      {p.quietHours.enabled && (
-        <>
-          <ChoiceRow
-            label={tr('De la')}
-            value={p.quietHours.from}
-            options={[21, 22, 23, 0].map((v) => ({ value: v, label: `${v}:00` }))}
-            onChange={(from) => set({ quietHours: { ...p.quietHours, from } })}
-          />
-          <ChoiceRow
-            label={tr('Până la')}
-            value={p.quietHours.to}
-            options={[5, 6, 7, 8].map((v) => ({ value: v, label: `${v}:00` }))}
-            onChange={(to) => set({ quietHours: { ...p.quietHours, to } })}
-          />
-        </>
-      )}
-      <ToggleRow
-        label={tr('Link Live în alerte')}
-        hint={tr('Fiecare alertă din Parcare are butonul „Vezi live”. Video-ul pornește doar cât e deschisă pagina, deci nu consumă date sau baterie în rest. Merge și dacă Live e oprit pentru condus.')}
-        value={p.liveLink}
-        onChange={(liveLink) => (liveLink ? askWhoSees(() => set({ liveLink })) : set({ liveLink }))}
-      />
-      <ChoiceRow
-        label={tr('Înregistrare după ultima detecție')}
-        value={p.recordSec}
-        options={[30, 60, 120, 300].map((v) => ({ value: v, label: v < 60 ? `${v}s` : `${v / 60} min` }))}
-        onChange={(recordSec) => set({ recordSec })}
-      />
-      <Row
-        label={tr('Cum se folosește')}
-        hint={tr('Alege modul Parcare și lasă telefonul în mașină pe suport, alimentat de la o baterie externă (powerbank). Pe Android supravegherea merge și cu ecranul stins sau cu altă aplicație deschisă, cu o notificare permanentă. Pe iPhone aplicația trebuie să rămână pe ecran, cu telefonul deblocat, altfel iOS oprește camera (pe Telegram vine mesajul „Supraveghere întreruptă”). Ecranul se întunecă singur, fără să se blocheze. Un impact sau mașina mișcată (accelerometru) trezesc și ele camera. Orice incident se înregistrează; pe Telegram pleacă imediat o alertă doar pentru cele care contează (persoană lângă mașină, înclinare, lovitură), apoi un clip scurt; clipurile ajung în Clipuri → Parcare, iar cele mai vechi se șterg singure când nu mai încap. Pentru alerte, token-ul și Chat ID-ul trebuie puse pe telefonul din mașină (Setări → Alerte Telegram); aplicația Telegram nu trebuie instalată pe el, doar internet.')}
-      />
-    </Section>
-  )
-}
-
 function LiveSection() {
   useLang()
   const s = useSettings()
@@ -1692,71 +1068,6 @@ function LiveSection() {
   )
 }
 
-const noOffroadParking = () => notify(tr('Din Offroad nu se intră în Parcare. Oprește întâi modul Offroad.'))
-
-function AutoRecordSection() {
-  useLang()
-  const s = useSettings()
-  const a = s.autoRecord
-  const set = (patch: Partial<typeof a>) => updateSettings((x) => ({ ...x, autoRecord: { ...x.autoRecord, ...patch } }))
-  const [devices, setDevices] = useState(() => getBluetoothAudioDevices())
-  const options = [
-    { value: '', label: tr('Orice Bluetooth audio') },
-    ...Array.from(new Set([...(a.btDevice ? [a.btDevice] : []), ...devices])).map((d) => ({ value: d, label: d })),
-  ]
-  return (
-    <Section title={tr('Pornire automată')}>
-      <ToggleRow
-        label={tr('Pornește la conectarea încărcătorului')}
-        value={a.onCharger}
-        onChange={(onCharger) => set({ onCharger })}
-      />
-      <ToggleRow
-        label={tr('Pornește când se conectează mașina (Bluetooth)')}
-        hint={tr('Merge cu sistemele audio ale mașinii (și CarPlay / Android Auto pe Bluetooth).')}
-        value={a.onBluetooth}
-        onChange={(onBluetooth) => set({ onBluetooth })}
-      />
-      {a.onBluetooth && (
-        <ChoiceRow
-          label={tr('Mașina mea')}
-          hint={
-            devices.length
-              ? tr('Conectat acum: {0}', { 0: devices.join(', ') })
-              : tr('Niciun dispozitiv Bluetooth audio conectat acum. Conectează-te la mașină și apasă Reîncarcă.')
-          }
-          value={a.btDevice}
-          options={options}
-          onChange={(btDevice) => set({ btDevice })}
-        />
-      )}
-      {a.onBluetooth && (
-        <View style={styles.modeActions}>
-          <TextButton title={tr('Reîncarcă lista')} onPress={() => setDevices(getBluetoothAudioDevices())} />
-        </View>
-      )}
-      <ToggleRow
-        label={tr('Oprește la deconectare')}
-        hint={tr('Oprire grațioasă: după ce scoți încărcătorul / se deconectează Bluetooth-ul, înregistrarea continuă câteva secunde, apoi segmentul se închide corect. Nu oprește niciodată în modul Parcare.')}
-        value={a.stopOnDisconnect}
-        onChange={(stopOnDisconnect) => set({ stopOnDisconnect })}
-      />
-      {a.stopOnDisconnect && (
-        <ChoiceRow
-          label={tr('Așteaptă înainte de oprire')}
-          hint={tr('Dacă alimentarea revine în acest interval (cablu mișcat, pornirea motorului), înregistrarea continuă fără nicio pauză, iar întreruperea apare în Jurnal.')}
-          value={a.graceSec}
-          options={[5, 10, 20, 30].map((v) => ({ value: v, label: `${v} s` }))}
-          onChange={(graceSec) => set({ graceSec })}
-        />
-      )}
-      <Row
-        label={tr('De știut')}
-        hint={tr('Aplicația trebuie să fie deschisă (poate sta cu ecranul întunecat): camera nu pornește din fundal. Widget-ul de pe ecranul principal o deschide și pornește înregistrarea dintr-o atingere.')}
-      />
-    </Section>
-  )
-}
 
 /**
  * Ecranul în timpul călătoriei (modurile de condus): aprins tot drumul, sau se stinge / scade
@@ -2021,14 +1332,12 @@ function TelegramSection() {
 }
 
 const TELEGRAM_EVENTS: [TelegramEvent, string, string?][] = [
-  ['parking', N_('Parcare: mișcare / persoană / lovitură'), N_('Cu clipul scurt (~30 s) și locul; sub comutatorul „Alertă la impact”.')],
   ['recStopped', N_('Înregistrarea s-a oprit'), N_('Oprire automată (Bluetooth / alimentare), supraîncălzire, recorder blocat.')],
   ['thermal', N_('Telefonul se supraîncălzește'), N_('La nivelul „critic” (implicit 52 °C), înainte de oprire.')],
   ['power', N_('Alimentarea s-a întrerupt / a revenit'), N_('Telefonul este permanent în priză (modulul de parcare): primești o alertă dacă funcționează pe baterie mai mult de 1 minut.')],
   ['battery', N_('Baterie descărcată'), N_('Sub 20% și sub 10%, doar când nu e în priză.')],
   ['storage', N_('Spațiu puțin'), N_('Cel mult o dată la 6 ore.')],
   ['gpsLost', N_('GPS pierdut / revenit'), N_('Doar la condus, după 3 minute fără poziție.')],
-  ['engine', N_('Plecare din Parcare'), N_('Când mașina pornește din loc și aplicația trece singură înapoi pe condus.')],
   ['obd', N_('OBD: erori motor, tensiune baterie mică'), N_('Coduri de eroare noi (Check Engine) și bateria mașinii sub prag în parcare.')],
   ['trip', N_('Rezumat la final de drum')],
   ['daily', N_('Rezumatul zilei (cu raport PDF)'), N_('Drumuri, km, scor, evenimente, gropi, aglomerat și clipurile păstrate (miniatură, ora, ID, cod QR spre Google Drive). Dacă ești la volan la ora aleasă, pleacă după oprire.')],

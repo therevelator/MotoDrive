@@ -34,23 +34,12 @@ import {
 } from '../lib/storage'
 import { useSettings } from '../lib/settings'
 import { hasRoute, readTrack } from '../lib/track'
-import { locale, N_, t as tr, useLang } from '../i18n'
+import { locale, t as tr, useLang } from '../i18n'
 import { ALL_ORIENTATIONS } from '../lib/orientations'
 import { Ionicons, Text } from '../components/scaled'
 import { useScreenLayout } from '../hooks/useScreenLayout'
 
 export type ClipsTab = 'impact' | 'saved' | 'loop' | 'offroad' | 'parking' | 'journal' | 'score' | 'potholes'
-const TAB_LABELS: Record<ClipsTab, string> = {
-  impact: N_('Impact'),
-  saved: N_('Salvate'),
-  loop: N_('Buclă'),
-  offroad: N_('Offroad'),
-  parking: N_('Parcare'),
-  journal: N_('Călătorii'),
-  score: N_('Scor șofer'),
-  potholes: N_('Gropi'),
-}
-
 /** Unde stă fișierul: în buclă, în Salvate sau în Impact. Lista „Buclă” le arată pe toate, fără copii. */
 type ClipKind = 'loop' | 'saved' | 'impact'
 /** Clipurile filmate în Offroad și în Parcare stau doar în tabul lor, oriunde ar fi fișierul. */
@@ -89,14 +78,7 @@ export function ClipsScreen({
 }) {
   useLang()
   const insets = useSafeAreaInsets()
-  const [tab, setTab] = useState<ClipsTab>(initialTab ?? 'saved')
-  useEffect(() => {
-    if (initialTab) setTab(initialTab)
-  }, [initialTab])
-  const pick = (t: ClipsTab) => {
-    setTab(t)
-    onTab?.(t)
-  }
+  const tab: ClipsTab = 'offroad' as ClipsTab
   const { split, landscape } = useScreenLayout()
   const cols = split && landscape ? 2 : 1
   /** Offroad e altă zonă: traseele ei stau aici, nu la Călătorii */
@@ -142,24 +124,8 @@ export function ClipsScreen({
   return (
     <View style={[styles.fill, { paddingLeft: insets.left, paddingRight: insets.right }]}>
       <Header
-        title={tr('Clipuri')}
+        title={tr('Trasee și clipuri')}
         onBack={onBack}
-        right={
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexShrink: 1, marginLeft: 8 }} contentContainerStyle={styles.tabs}>
-            {(['journal', 'impact', 'saved', 'loop', 'parking', 'offroad', 'score', 'potholes'] as ClipsTab[]).map((t) => (
-              <Pressable
-                key={t}
-                onPress={() => pick(t)}
-                style={[styles.tab, tab === t && (t === 'impact' ? styles.tabImpact : styles.tabOn)]}
-              >
-                <Text style={[styles.tabText, tab === t && t !== 'impact' && styles.tabTextOn]}>
-                  {tr(TAB_LABELS[t])}
-                  {t === 'impact' && lists.impact.length ? ` ${lists.impact.length}` : ''}
-                </Text>
-              </Pressable>
-            ))}
-          </ScrollView>
-        }
       />
       {tab === 'offroad' && (
         <View style={[styles.tabs, styles.parts]}>

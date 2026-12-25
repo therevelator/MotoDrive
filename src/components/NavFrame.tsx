@@ -9,23 +9,16 @@ import { useSettings } from '../lib/settings'
 import { Ionicons, Text } from './scaled'
 import { colors } from './ui'
 
-export type NavTarget = 'camera' | 'drive' | 'obd' | 'offroad' | 'trips' | 'clips' | 'settings'
+export type NavTarget = 'obd' | 'offroad' | 'clips' | 'settings'
 type Icon = ComponentProps<typeof Icons>['name']
 
 function useNavItems(at: NavTarget): [NavTarget, Icon, string][] {
   useLang()
   const s = useSettings()
   return [
-    // Offroad e altă zonă: cât e pornit, ține locul camerei și al panoului de bord
-    ...((s.offroad.enabled
-      ? [['offroad', 'compass-outline', tr('Offroad')]]
-      : [
-          ['camera', 'videocam-outline', tr('Cameră')],
-          ['drive', 'speedometer-outline', tr('Condus')],
-        ]) as [NavTarget, Icon, string][]),
+    ['offroad', 'compass-outline', tr('Offroad')],
     ...(s.obd.enabled || at === 'obd' ? ([['obd', 'pulse-outline', 'OBD']] as [NavTarget, Icon, string][]) : []),
-    ['trips', 'map-outline', tr('Călătorii')],
-    ['clips', 'film-outline', tr('Clipuri')],
+    ['clips', 'film-outline', tr('Trasee și clipuri')],
     ['settings', 'settings-outline', tr('Setări')],
   ]
 }
@@ -50,7 +43,7 @@ function NavBar({ at, onNav, bottom, side }: { at: NavTarget; onNav: (t: NavTarg
   return side ? kids : <View style={[st.nav, { paddingBottom: bottom + 10 }]}>{kids}</View>
 }
 
-/** Bara de jos a ecranelor Condus și OBD, pe telefon. Pe tabletă bara e pusă de NavFrame, pe toate ecranele. */
+/** Bara de jos a ecranului OBD, pe telefon. Pe tabletă bara e pusă de NavFrame, pe toate ecranele. */
 export function BottomNav(p: { at: NavTarget; onNav: (t: NavTarget) => void; bottom: number }) {
   return useScreenLayout().tablet ? null : <NavBar {...p} />
 }

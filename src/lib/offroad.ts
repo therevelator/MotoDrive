@@ -36,6 +36,7 @@ import {
 import { getSettings, type OffroadSettings, offroadTilt, offroadTiltAlert, updateSettings } from './settings'
 import { errorText, shareFile } from './share'
 import { vehicleFrame } from './telemetry'
+import { APP_NAME } from './variant'
 
 /**
  * Starea modului Offroad, una singură în aplicație: traseul (scris pe disc din mers, ca să nu se
@@ -274,10 +275,8 @@ export function resetAtLaunch() {
   const s = getSettings()
   const parking = s.modes.find((m) => m.id === s.activeModeId)?.isParking
   const drive = s.modes.find((m) => !m.isParking)
-  if (s.offroad.enabled) loadOffroad()
-  const enabled = s.offroad.enabled && !!trail
-  if (enabled !== s.offroad.enabled || (parking && drive))
-    updateSettings((x) => ({ ...x, activeModeId: parking && drive ? drive.id : x.activeModeId, offroad: { ...x.offroad, enabled } }))
+  loadOffroad()
+  if (parking && drive) updateSettings((x) => ({ ...x, activeModeId: drive.id }))
 }
 
 /** Pornește / oprește modul Offroad. La oprire traseul în curs se salvează, nu rămâne agățat. */
@@ -303,7 +302,7 @@ export const closeFinished = () => {
 
 /**
  * Finish: încheie traseul, oprește Offroad și deschide rezumatul complet. Doar de aici se iese din
- * Offroad; oprirea filmării nu încheie nimic.
+ * Offroad; oprirea filmării nu încheie nimic. Offroad rămâne deschis, gata de alt traseu.
  */
 export function askFinish() {
   if (!trail) return setOffroad(false)
@@ -586,7 +585,7 @@ export async function shareTrail(pts: readonly TrailPoint[]) {
     const p2 = (n: number) => String(n).padStart(2, '0')
     const stamp = `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}_${p2(d.getHours())}-${p2(d.getMinutes())}`
     const f = new File(Paths.cache, `offroad_${stamp}.gpx`)
-    f.writeSync(trailGpx(`Offroad ${d.toLocaleString(lang() === 'ro' ? 'ro-RO' : 'en-GB')}`, pts, obstaclesOn(pts).map((o) => ({ ...o, name: tr(obstacleInfo(o.kind).label) }))))
+    f.writeSync(trailGpx(`Offroad ${d.toLocaleString(lang() === 'ro' ? 'ro-RO' : 'en-GB')}`, pts, obstaclesOn(pts).map((o) => ({ ...o, name: tr(obstacleInfo(o.kind).label) })), APP_NAME))
     await shareFile(f.uri, { mimeType: 'application/gpx+xml', UTI: 'com.topografix.gpx', dialogTitle: tr('Trimite traseul') })
   } catch (e) {
     notify(tr('Exportul GPX a eșuat: {0}', { 0: errorText(e) }), 'error')

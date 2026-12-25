@@ -879,7 +879,7 @@ export const defaultSettings = (): AppSettings => ({
   alertsMuted: false,
   fatigue: { enabled: true, afterMin: 120, agitation: true },
   signs: { enabled: false, inStamp: true, limitAlert: true, limitTolerance: 5 },
-  speedMap: { enabled: true, alert: true, useEstimated: true },
+  speedMap: { enabled: false, alert: true, useEstimated: true },
   overlay: {
     speed: true,
     speedLimit: true,
@@ -939,7 +939,8 @@ export const defaultSettings = (): AppSettings => ({
     liveTelemetry: true,
     horizon: 'auto',
   },
-  offroad: { enabled: false, phoneIn: 'mount', show: { tilt: true, altitude: true, speed: true, distance: true, climb: true, obd: true }, tiles: {}, car: {}, center: 'camera', mapTheme: 'auto', map3d: true, mapView: { zoom: null, zoom3d: null, tilt: null, north: false }, chartMin: 5, autoTrack: true, obstacleAlerts: true, obstacleM: 100, tiltAlerts: true, tiltSound: false, rollLimit: 30, pitchLimit: 35, zero: null, zeros: [] },
+  // pe motocicletă 30° într-o parte e un viraj obișnuit, nu un pericol: avertizarea o pornește omul
+  offroad: { enabled: true, phoneIn: 'mount', show: { tilt: true, altitude: true, speed: true, distance: true, climb: true, obd: true }, tiles: {}, car: {}, center: 'camera', mapTheme: 'auto', map3d: true, mapView: { zoom: null, zoom3d: null, tilt: null, north: false }, chartMin: 5, autoTrack: true, obstacleAlerts: true, obstacleM: 100, tiltAlerts: false, tiltSound: false, rollLimit: 45, pitchLimit: 35, zero: null, zeros: [] },
   devOverlay: true,
   obd: {
     enabled: false,
@@ -1010,6 +1011,8 @@ function readParsed(): Partial<AppSettings> | null {
  * pornit din Parcare, se trece pe un mod de condus.
  */
 function withoutOffroadParking(next: AppSettings, prev: AppSettings): AppSettings {
+  // aplicația are doar Offroad: nimic nu-l oprește
+  if (!next.offroad.enabled) next = { ...next, offroad: { ...next.offroad, enabled: true } }
   const parking = (id: string) => !!next.modes.find((m) => m.id === id)?.isParking
   if (!next.offroad.enabled || !parking(next.activeModeId)) return next
   const back = parking(prev.activeModeId) ? next.modes.find((m) => !m.isParking)?.id : prev.activeModeId

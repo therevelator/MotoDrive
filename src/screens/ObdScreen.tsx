@@ -100,7 +100,7 @@ export function ObdScreen({ onNav }: { onNav: (t: NavTarget) => void }) {
   return (
     <View style={[s.fill, { paddingLeft: insets.left, paddingRight: insets.right }]}>
       <View style={[s.head, { paddingTop: insets.top + 10 }]}>
-        <Pressable hitSlop={14} onPressIn={() => onNav('camera')} style={s.headSide}>
+        <Pressable hitSlop={14} onPressIn={() => onNav('offroad')} style={s.headSide}>
           <Ionicons name="videocam-outline" size={22} color={colors.text} />
         </Pressable>
         <View style={{ alignItems: 'center', flex: 1 }}>

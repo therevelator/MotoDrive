@@ -1,12 +1,9 @@
 name: Emulator Android
 
 # Aplicația adevărată (build de release, x86_64) pornită pe un emulator: ecrane, înregistrare, GPS și
-# senzori simulați. Pozele și jurnalele se pun într-un release ciornă „emulator-<rulare>”, văzut doar de
-# cine are drept de scriere în repository. Nu atinge build.yml și nu publică nimic.
+# senzori simulați. Pozele și jurnalele sunt artefactul „emulator-moto” al rulării.
+# Doar de mână (Actions → Run workflow): repository-ul e privat, deci minutele se consumă.
 on:
-  push:
-    branches: ['claude/**']
-    paths: ['tools/e2e/**', '.github/workflows/emulator.yml']
   workflow_dispatch:
 
 concurrency:
@@ -55,25 +52,12 @@ jobs:
   test:
     needs: apk
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
     timeout-minutes: 50
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { api: 28, suite: old }
-          - { api: 34, suite: settings }
-          - { api: 34, suite: themes }
-          - { api: 34, suite: drive }
-          - { api: 34, suite: bg }
-          - { api: 34, suite: offroad }
-          # Android 7 (api 24) lipsește: emulatorul lui se blochează la pornire pe GitHub (încercat de 3 ori)
-          # alt motor grafic: pe swiftshader numele străzilor de pe hartă nu se desenează
-          - { api: 34, suite: camoff, gpu: swangle_indirect }
-          - { api: 34, suite: way, gpu: swangle_indirect }
-          - { api: 34, suite: flow }
-          - { api: 34, suite: mini, gpu: swangle_indirect }
+          - { api: 34, suite: moto }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -85,8 +69,6 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
       - run: pip install uiautomator2 pillow
-      - if: matrix.suite == 'drive' || matrix.suite == 'bg'
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
       - uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: ${{ matrix.api }}
@@ -100,12 +82,8 @@ jobs:
           disable-animations: true
           script: python3 tools/e2e/run.py ${{ matrix.suite }} app-x86.apk out
       - if: always()
-        run: zip -qr emulator-${{ matrix.suite }}-${{ matrix.api }}.zip out
-      # fiecare suită își pune pozele îndată ce termină, fără să le aștepte pe celelalte
-      - if: always()
-        uses: softprops/action-gh-release@v2
+        uses: actions/upload-artifact@v4
         with:
-          draft: true
-          tag_name: emulator-${{ github.run_number }}-${{ matrix.suite }}-${{ matrix.api }}
-          name: Emulator ${{ github.run_number }} ${{ matrix.suite }} Android ${{ matrix.api }} (poze de test, nu e o versiune)
-          files: emulator-${{ matrix.suite }}-${{ matrix.api }}.zip
+          name: emulator-${{ matrix.suite }}
+          path: out
+          retention-days: 14

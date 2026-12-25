@@ -1,6 +1,8 @@
 import { useSyncExternalStore } from 'react'
 import { getSettings, subscribeSettings } from '../lib/settings'
+import { APP_NAME } from '../lib/variant'
 import { en } from './en'
+import { motoText } from './moto'
 
 /**
  * Traduceri în stil gettext: cheia e textul românesc din cod, iar `en.ts` are traducerea engleză.
@@ -30,14 +32,14 @@ export function t(ro: string, p?: TParams): string {
 
 /** Ca `t`, în limba dată. */
 export function tIn(l: Lang, ro: string, p?: TParams): string {
-  if (l === 'ro') return fill(ro, p)
+  if (l === 'ro') return fill(motoText(ro, ro, APP_NAME), p)
   const e = en[ro]
   if (e == null && /[ăâîșțĂÂÎȘȚ]/.test(ro) && !missing.has(ro)) {
     // text românesc fără traducere (de obicei o cheie dinamică): îl ținem minte ca să-l vedem în dezvoltare
     missing.add(ro)
     if (__DEV__) console.warn('[i18n] fără traducere:', ro)
   }
-  return fill(e ?? ro, p)
+  return fill(motoText(ro, e ?? ro, APP_NAME), p)
 }
 
 const missing = new Set<string>()
