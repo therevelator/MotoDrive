@@ -1,0 +1,169 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+# clientul OAuth Google Drive (opțional): fără secrete, se completează din Setări → Google Drive
+env:
+  EXPO_PUBLIC_GDRIVE_CLIENT_ID: ${{ secrets.GDRIVE_CLIENT_ID }}
+  EXPO_PUBLIC_GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
+  # apare în Setări → Despre și în jurnalul de debug
+  EXPO_PUBLIC_BUILD: ${{ github.run_number }}
+
+jobs:
+  typecheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx tsc --noEmit
+      - name: Teste HUD (zone, coada de alerte), impact, secrete și protocolul GoPro
+        run: |
+          node --experimental-strip-types tools/hud/check_hud.mts
+          node --experimental-strip-types tools/layout/check_layout.mts
+          node --experimental-strip-types tools/impact/check_impact.mts
+          node --experimental-transform-types tools/trip/check_trip.mts
+          node --experimental-strip-types tools/attitude/check_attitude.mts
+          node --experimental-strip-types tools/exposure/check_exposure.mts
+          node --experimental-strip-types tools/offroad/check_offroad.mts
+          node --experimental-strip-types tools/offroad/check_map.mts
+          node --experimental-strip-types tools/secrets/check_secrets.mts
+          node --experimental-strip-types tools/live-page/check_public_links.mts
+          node --experimental-strip-types tools/gopro/check_gopro.mts
+          node --experimental-strip-types tools/parking/check_parking.mts
+          node --experimental-strip-types tools/signs-model/check_signs_load.mts
+          node --experimental-strip-types tools/signs-model/check_sign_filter.mts
+          node --experimental-strip-types tools/signs-model/check_sign_track.mts
+      - name: Pagina Live (scriptul valid în ro și en)
+        run: node tools/live-page/check_live_page.mjs
+      - name: Scrieri de fișiere fără await
+        run: node scripts/check-file-writes.js
+      - name: Texte românești netraduse (avertisment, nu oprește build-ul)
+        run: node scripts/check-i18n.js
+        continue-on-error: true
+
+  android:
+    needs: typecheck
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+      - run: npm ci
+      - run: npx expo prebuild --platform android --no-install
+      - name: Build APK (release, semnat cu cheia debug)
+        working-directory: android
+        run: ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a --no-daemon
+      - run: mv android/app/build/outputs/apk/release/app-release.apk IronGateDrive.apk
+      - name: Clasa căutată după nume a rămas în APK (altfel Live nu are imagine)
+        run: |
+          mkdir -p /tmp/dex && unzip -qo IronGateDrive.apk 'classes*.dex' -d /tmp/dex
+          grep -aqF 'Landroidx/camera/view/PreviewView;' /tmp/dex/classes*.dex
+      - uses: actions/upload-artifact@v4
+        with:
+          name: IronGateDrive-android
+          path: IronGateDrive.apk
+
+  # Build de test: același cod cu Developer mode (EXPO_PUBLIC_DEV_TOOLS=1). Doar artefact al rulării,
+  # NU intră în release-ul public, deci cine descarcă aplicația nu are cum să ajungă la Developer mode.
+  android-test:
+    needs: typecheck
+    runs-on: ubuntu-latest
+    env:
+      EXPO_PUBLIC_DEV_TOOLS: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+      - run: npm ci
+      - run: npx expo prebuild --platform android --no-install
+      - name: Build APK de test (Developer mode)
+        working-directory: android
+        run: ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a --no-daemon
+      - run: mv android/app/build/outputs/apk/release/app-release.apk IronGateDrive-test.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: IronGateDrive-android-test
+          path: IronGateDrive-test.apk
+          retention-days: 14
+
+  ios:
+    needs: typecheck
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx expo prebuild --platform ios
+      - name: Build .app nesemnat
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -workspace ios/IronGateDrive.xcworkspace \
+            -scheme IronGateDrive \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build | tail -200
+      - name: Împachetează IPA nesemnat (pentru Sideloadly / AltStore)
+        run: |
+          mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/IronGateDrive.app Payload/
+          zip -qry IronGateDrive-unsigned.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: IronGateDrive-ios-unsigned
+          path: IronGateDrive-unsigned.ipa
+
+  release:
+    # APK-ul se publică și dacă build-ul iOS pică
+    if: always() && needs.android.result == 'success' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+    needs: [android, ios]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: IronGate Drive build ${{ github.run_number }}
+          make_latest: true
+          files: |
+            IronGateDrive.apk
+            IronGateDrive-unsigned.ipa

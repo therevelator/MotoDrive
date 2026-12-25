@@ -1,0 +1,95 @@
+# Build and install
+
+## Stack
+
+Expo SDK 58, React Native 0.88, [VisionCamera 5](https://github.com/mrousavy/react-native-vision-camera) (Nitro API), TypeScript. Navigation with plain state (no Expo Router, despite what `AGENTS.md` says). Native code in the local Expo module `modules/dashcam-storage` (Kotlin + Swift).
+
+There are no `android/` and `ios/` folders in the repo: they are generated with `npx expo prebuild` (CNG).
+
+## Local build
+
+```bash
+npm ci                 # also applies patches/ (patch-package)
+npx expo run:android   # or run:ios, with a device connected
+npx tsc --noEmit       # typecheck
+npm run check:i18n     # untranslated Romanian text
+```
+
+## CI (`.github/workflows/build.yml`)
+
+On every push to `main`:
+
+| Job | Output |
+|---|---|
+| `typecheck` | TypeScript + i18n check (warning only) |
+| `android` | `IronGateDrive.apk`: release, signed with the Expo debug key, installs directly |
+| `android-test` | `IronGateDrive-test.apk` with developer mode, artifact only (14 days) |
+| `ios` | `IronGateDrive-unsigned.ipa` |
+| `release` | GitHub release `build-N` with the APK and IPA |
+
+Concurrency cancels an older run on the same branch, so a manual run gets cancelled by a later push. Wait for the push run instead.
+
+## Install
+
+- **Android**: download `IronGateDrive.apk` from the [latest release](https://github.com/therevelator/dashcam/releases/latest) and install (allow unknown sources). Android 7.0+.
+- **iPhone**: install `IronGateDrive-unsigned.ipa` with Sideloadly or AltStore using your Apple ID. With a free Apple ID it expires after 7 days.
+
+## Model and data workflows
+
+They run separately and publish releases that the app downloads at runtime (nothing big is inside the APK):
+
+| Workflow | Release | Used for |
+|---|---|---|
+| `signs-model.yml` | `signs-model-v1`, `signs-model-v2` | traffic signs (GTSRB + synthetic) |
+| `signs-model-mtsd.yml` (manual, secret `MTSD_URLS`) | `signs-model-v3` | 212 classes incl. Mapillary |
+| `signs-model-europe.yml` (manual) | `signs-model-v4` | 81 classes, Europe set, the one in use |
+| `plates-model.yml` | `plates-model-v1`, `plates-model-v2` | plate blur detector |
+| `speed-map.yml` (monthly) | `speed-map-ro-v1` | offline speed limits |
+
+Commits that only touch `tools/` should use `[skip ci]` so they do not retrain.
+
+### Newer models
+
+🧪 At app start (and at most every 12 hours while it stays open) the app asks GitHub for the next release number of the sign model and, on Android once blur was used, of the plate model. If it exists, it is downloaded in the background and the old one works until then. No app update is needed. The speed map is not checked. To publish a new model:
+
+- use the **next number**, without gaps (`signs-model-v5`, `plates-model-v3`), and the same file names;
+- set `"version"` in `signs-model.json` / `plates-model.json` to that number, or the app skips it;
+- if the model needs new app code (other inputs, other order of the classes), set `"format": 2`: apps that only know format 1 skip it.
+
+## Patches
+
+`patches/` (applied on `npm ci`): VisionCamera (preview rotation, recorder errors, iOS file path for the persistent recorder, HardwareBuffer fallback on Android < 8, iOS preview orientation) and react-native-fast-tflite (safe load on Android 7). Running `npx patch-package` again regenerates the patch from local `node_modules` and can lose old hunks; edit the diffs by hand.
+
+## Translations
+
+Gettext style: the key is the **Romanian** text, `src/i18n/en.ts` maps it to English; a missing key stays Romanian. Keep every entry inside the single `en` object: from 2026-12-19 a second one at the end of the file was never read, and about 330 texts showed in Romanian. Use `t('…')` in components (`useLang()`), `N_()` for module-level tables. Every new text in UI, alerts, Telegram or PDF goes through `t()` and gets an entry in `en.ts`. Native errors use `L.tr("ro", "en")`. Saved data (journal, labels, mode names) stays Romanian and is translated on display. Reasons starting with *Parcare* / *Impact* are parsed; in English they must start with *Parking* / *Impact*.
+
+## Android 7 check
+
+LiteRT needs API 26. Before adding a native library, check the APK: `readelf -V --wide lib/arm64-v8a/*.so | grep LIBC_[O-Z]`; any hit breaks Android 7.
+
+## Feature-gating matrix (`src/lib/device.ts`)
+
+Core loop recording, telemetry CSV, and Telegram alerts stay active on all supported devices. Heavy features are gated by `getDeviceCapabilities()` with explicit UI reasons:
+
+| Feature | Modern Android (API 29+) & iOS 15+ | Android 8–9 (e.g. Note 8) | Android 7 (API 24–25) | Legacy iOS (< 15) / Low RAM |
+|---|---|---|---|---|
+| `scope` | `full` | `core+export` | `core+ocr` | `core+export` |
+| Loop recording + Telemetry + Telegram | ✅ | ✅ | ✅ | ✅ |
+| Live Blur (`live-fast`) | 🧪 | Disabled (export fallback) | Disabled | Disabled (export fallback) |
+| Export Blur (`export-strict`) | 🧪 (`litert-gpu` / `coreml-metal`) | 🧪 (`litert-gpu`) | 🧪 (`ocr-fallback`) | Disabled (`< iOS 15`) |
+| Live TSR | 🧪 (`330 ms`) | 🧪 (`600 ms`, 1 s above 1080p; TFLite on up to 4 threads) | Disabled (`LIBC` / API 26) | Disabled |
+| Multi-camera | ✅ / 🧪 (HW dependent) | Disabled | Disabled | Disabled |
+
+## Status legend
+
+- ✅ Used on a phone
+- 🧪 Not yet confirmed on a phone
+- 🚧 Work in progress
+
+## Known limitations
+
+- iOS never allows the camera in the background; Android does, see [recording.md](recording.md#background-).
+- Android: segments cannot overlap (one CameraX recorder), a few frames can be lost at each joint.
+- Rear + Front: zoom, exposure and low light boost from the mode apply only partly; signs analysed on the rear only.
+- Changing orientation during recording on iPhone may rotate the buffers of the current segment.

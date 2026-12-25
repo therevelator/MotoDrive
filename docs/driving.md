@@ -1,0 +1,75 @@
+# Driving
+
+## Modes ✅
+
+Day / Night / Parking plus any modes you create. Each mode has: screen brightness, black screen after X s, camera, resolution, segment length, sound, exposure, low light boost, impact sensitivity.
+
+- Day and Night share the recording settings (camera, resolution etc.); Night adds +1 EV. Neither changes the screen brightness by default.
+- **Auto night** (`autoNight`): switches Day ↔ Night by the sun position.
+- 🧪 **Nothing starts by itself when the app opens**, neither driving nor Parking: you press Record or P (`resetAtLaunch`). If the app was closed in Parking it opens in a driving mode, not recording. The optional start by charger or car Bluetooth reacts only to a new connection, not to one that already existed.
+- 🧪 Five minutes at 0 km/h while recording switch to Parking, and driving off switches back to Day/Night and records, see [parking.md](parking.md).
+
+## Speed limit
+
+Priority order: **sign read by the camera (yellow temporary signs included) > explicit map limit > legal limit after a town / motorway panel > estimated map limit > fixed value**. Where no sign is valid (expired by distance or road type), the map limit is used.
+
+- **Temporal fusion (`src/lib/tsrFusion.ts`)**: Separates `sign_detected_raw` from `active_speed_limit`. Uses voting + hysteresis (single-frame confirmation only at `cls >= 0.95 && det >= 0.50`, otherwise 2 votes within `3 s`), TTL (`30 min`), distance expiry (`1 km` in town / `5 km` outside), and road-type change reset, fused with offline OSM map-matching + heading/speed.
+- **Offline speed map** 🧪: built from OpenStreetMap by `tools/speed-map/` (workflow `speed-map.yml`, monthly), published in release `speed-map-ro-v1` (Romania, ~18.6 MB). Downloaded automatically on first need. Roads without `maxspeed` get the legal Romanian limit, marked with `~`. *Settings → Speed limits from map → Check here* shows the limit at your position. 🧪 Service roads (factory yards, parking lots; often 5 km/h) are not matched above about 40 km/h, so their limit does not reach the road next to them.
+- **Traffic sign recognition** (Android 8+ and iPhone): local model (YOLOv8n detector + classifier, 81 classes, trained on the Europe set). Downloaded from release `signs-model-v4` or newer (falls back to older ones). 🧪 At every app start the app looks for a newer model and gets it in the background (`src/lib/modelUpdates.ts`), see [build.md](build.md#newer-models). Current limit shown as a round sign; last sign next to it. Off in Parking. *Settings → Signs → Test the model* runs a self test. Status pill appears when something is wrong. Worked offline on the test clip; on the phones it has had problems in the past.
+  - Every sign in a frame counts (up to 4 boxes), so a limit on the same pole as a pedestrian crossing is not lost.
+  - Yellow / orange (temporary) signs: when a crop is ≥ 12% yellow, it is classified a second time with the yellow turned white, and the better result wins.
+  - LED limits and yellow limits that the model reads as "advisory" plates count as normal limits.
+  - "Wrong way" (a US panel) is never shown; curve chevrons are shown as "Dangerous curve to the left / right".
+  - 🧪 Each sign is announced once: the same sign type counts as a new sign only after 10 s and 80 m without seeing it. Two signs on one pole are shown one after the other, 3 s each, instead of alternating.
+  - 🧪 Implausible limits are ignored (`plausibleLimit` in `src/lib/trafficRules.ts`): above the general rural limit (100 in Romania) the map or a panel must say motorway or fast road, and on expressways, links or without a map the car must do at least 80 km/h; above 90 is ignored in towns, 10 (and 20 on main roads outside towns) is ignored above 40 km/h, since it belongs to a yard or factory entrance. An explicit map limit at least as high always allows it.
+  - 🧪 Speed values that are not road limits here (5, 15, 25…, yellow advisory panels other than round tens) are never shown, so there is only one limit at a time.
+  - 🧪 A 30 km/h limit holds for 300 m after the sign was last seen, or until another limit, an end-of-limit sign or a town / motorway panel; then the map limit or the legal limit comes back. Other signs (a pedestrian crossing on the same pole) do not end it, and neither does the map changing the road type; a real turn onto another road does. Before 2026-12-23 it ended after 50 m, about 4 s in town, and looked ignored.
+  - 🧪 Signs that are not ours (`src/lib/signTrack.ts`; check with simulated signs and trucks: `tools/signs-model/check_sign_track.mts`). Each sign is followed from frame to frame, measured in sign widths, so camera and distance do not matter. It counts only after at least 2 sightings, if it grows as fast as we drive (a sticker on the truck ahead keeps its size), does not sink in the picture (stickers sit lower than the camera), and is not far to the right (over 13 widths, about 8.5 m: another road) or, for limits on a straight road, left of the centre. Two limits side by side at the same height are truck stickers: everything at that height is ignored for 5 s. While the car stands still no new sign is accepted. In the simulation about 1 in 10 trucks approached slowly still passes.
+  - Only the nearest limit in a frame counts.
+  - Motion filter (`src/lib/signFilter.ts`): while turning (35° or more within 5 s, e.g. in a roundabout) Stop, Yield and minor signs are ignored; Stop is also ignored above 60 km/h and Yield above 80 km/h, since they belong to another road. These signs leave the screen after 12 s.
+  - After a turn (50° or more) onto another road in the map, the limit read on the old road is dropped and the map limit is shown.
+  - Model v4 (`signs-model-europe.yml`): trained on Roboflow "Traffic Signs Detection Europe" (CC BY 4.0) + GTSDB / GTSRB, with yellow variants, without Mapillary. A new model is published only if it reads better than v3.
+  - False positives: boxes seen side-on (width / height under 0.75, 0.8 for Stop / Yield and minor signs) are ignored, since those signs face a side street or a petrol station exit. Stop, Yield and minor signs (keep left / right, pass either side, two-way traffic, complementary panels) need 3 sightings within 4 s; other non-limit signs at least 2.
+  - 🧪 Slow phones (over 0.9 s per analysis, e.g. Android 9, above 15 km/h) or over 10 m driven between two analyses: a sign fits in one frame, so a very clear one in the upper part of the picture needs one sighting less. There the truck filter is weaker.
+  - 🧪 **Signs button** in Quick access: turns recognition on or off while driving (same setting as *Settings → Signs*; downloads the model if it is missing). In Offroad mode it shows off. On phones that analyse the third camera stream, switching restarts the camera session, so the clip has a short cut.
+  - 🧪 **Turns itself off when the phone cannot keep up** (`src/lib/signsLoad.ts`, `useSignsLoad.ts`; check: `tools/signs-model/check_signs_load.mts`). While signs run, Android counts drawn screen frames and time stuck (`UiFrames.kt`). About 10 s of stutter → one analysis per second. Another 10 s → analysis stops for 8 s: if the screen gets clearly smoother, signs are the cause and they turn off with a message on the camera screen and in the Journal; if not, they stay on and the test is not repeated for 10 minutes. Analyses longer than 3 s for 30 s also turn them off; this is the only rule on iPhone. The setting does not change: signs start again at the next app start or from the Quick access button.
+- **Traffic rules per country** (`src/lib/trafficRules.ts`): legal limits for town / outside / expressway / motorway / residential zone; country from reverse geocoding (default RO). Town entry/exit signs change the road type. A sign limit (other than 30, see above) expires after 1 km in town / 5 km outside, or when the road type changes.
+
+## Alerts while driving
+
+- **Speed alert**: beep only (no voice) above the limit + tolerance (default 5 km/h), max 5 beeps per overspeed.
+- **Speed colour**: speed digits white up to the limit, then yellow → orange → red at +50 km/h, in all themes.
+- **Fatigue** (`fatigue`): one toast + beep after 120 min without a break. *Agitated driving*: discreet sign after 1 h if harsh events in the last 30 min are ≥ 4 and twice the first 30 min.
+- **Alerts** button: mutes speed beeps, fatigue and Telegram until restart. Serious engine beeps still play (see [obd.md](obd.md)).
+- No Telegram messages while driving, only in Parking (see [telegram.md](telegram.md)).
+
+## Trips ✅ / 🧪
+
+- 🧪 **Way back and 3D map** in Quick access, in Day and Night: blue arrows over the camera picture along the road you came on, see [offroad.md](offroad.md#backtrack) and [offroad-map.md](offroad-map.md#3d).
+- 🧪 Offroad sets the normal trip aside. At *Finish* it is closed as of the moment Offroad began; what was measured in between belongs to the track, see [offroad.md](offroad.md). Nothing records again until you start it.
+- A trip starts when you drive and ends after 3 min stopped (5 min to resume; traffic lights and charging do not end it).
+- *Recordings → Trips*: map with event markers, speed/altitude profile, speed bands, departure → arrival addresses, acceleration chart, traffic jams (average under 15 km/h for ≥ 2 min and 150 m, red stripes on the map).
+- Average speed = distance / total duration; *Moving average* separately.
+- Trip summary on screen and on Telegram at the end.
+- **Speeds are only measured ones** (`src/lib/speedCore.ts`). Every GPS fix goes to the trip with its own time, not through React rendering, so a busy phone doesn't lose the fast ones. The maximum is taken from the saved route: a single GPS spike that its neighbours contradict is dropped, a position jump never becomes a speed, and if the GPS speed is missing or stuck, the distance between positions over 10 s gives a lower bound. Unknown stays unknown. Older trips are recomputed from their saved route when opened; fixes that were never saved can't be recovered.
+- 🧪 **Exports are at the top of *Trip details***, under the big numbers: PDF, ZIP (PDF, text, JSON, GPX, CSV and the kept clips with their track files), GPX, CSV, JSON, text. A trip with only a summary (journal off, or very old) has PDF, ZIP, JSON and text.
+- Nothing about OBD is shown, on screen or in the PDF, if the car didn't answer during the trip.
+- PDF report and CSV per second from the trip (`src/lib/tripReport.ts`), including OBD charts if the car answered. The PDF has every section of *Trip details*, in the same order: add new sections in both places (shared parts are in `src/lib/tripView.ts`). The street map under the route (`src/lib/mapTiles.ts`) needs internet when the PDF is made; without it only the route is drawn.
+
+## Journal
+
+Every trip, everything except video: events with time to the second and place, stops with duration and Google Maps link, signs, Stop/Yield checks, temperatures, battery, power, plates, clips, OBD values. Exports: see Trips. Stored in `Documents/journal/`.
+
+## Driver score
+
+0–100 with fixed weights: speed vs limit 10 %, braking 20 %, acceleration 20 %, cornering 20 %, impacts 20 %, fatigue and night 10 %. Stop/Yield checks stay in the trip journal but do not count. Per 100 km (a trip under 20 km counts as 20 km): −4 per hard braking, −3 per hard acceleration or sharp turn; −50 per impact. Harsh events are counted from telemetry (≥ 0.3 g front/back, ≥ 0.4 g lateral, ignored under 7 km/h) **only when GPS shows the same manoeuvre**, so potholes shaking the phone don't count; a shock after which the car keeps its speed isn't an impact. Speed is judged only where the limit came from a sign or was set on the map; an estimated limit is still shown on the camera screen but doesn't count. Unmeasured components are left out of the average. All six components are open near the top of *Trip details*. After changing a rule raise `SCORE_VERSION`. Checked by `tools/trip/check_trip.mts`. Trend over trips and 7/30 days, explanation of every deduction. Rules: `src/lib/score.ts`, and in the app (*How it is calculated*).
+
+## Potholes 🧪
+
+Detected from the accelerometer (sensitivity 1–3), stored in `potholes.json`, shown on a map (*Recordings → Potholes*). Tapping one opens a card: g, m/s², speed, address, coordinates, number of passes, Maps / Waze / Share / Delete.
+
+The potholes passed on a trip also appear on the trip map (*Trips → trip details*, brown diamonds, dark = large) and in the trip PDF (map + table); the daily report PDF shows the day's potholes the same way (`potholesIn` / `potholesBetween` in `src/lib/potholes.ts`). Route maps drop broken GPS points (0,0, NaN, jumps faster than ~330 km/h, a stale position at the start) with `cleanRoute` (`src/lib/routeStats.ts`): the longest plausible run of points is kept. Without internet the map still draws the route. They re-fit when the WebView gets its real size.
+
+## Daily report 🧪
+
+*Trips → Day report*: pick a day, get a PDF (each clip = thumbnail + time + ID + QR code to Google Drive if backup is on) or a ZIP (PDF + clips). Also sent on Telegram as a PDF at the chosen hour (never while driving). The last 14 reports are kept in `Documents/reports`.

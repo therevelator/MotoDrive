@@ -1,0 +1,139 @@
+# Recording
+
+## Loop recording ✅
+
+- The camera records continuously in segments (1, 3 or 5 minutes, per mode) into the app's own `Loop` folder (`LOOP_…mp4`, `OffRoad_…mp4` in Offroad mode, `PARCARE_…mp4` in Parking).
+- When the loop goes over its size limit, or free space drops under the minimum (default 2 GB), the oldest segments are deleted. Suggested loop size: 8 GB at 1080p, 16 or 32 GB at 4K.
+- Segments overlap by 1 s, so nothing is lost at the joint. **iPhone**: persistent recorder. **Android** 🧪: one CameraX recording keeps running and its encoded frames are written into two files for that second (`LoopRecording.kt` in the VisionCamera patch). The new file starts from the last key frame, kept in memory; nothing is encoded twice. A segment that ends before the next one is asked for leaves the recording running 1.5 s without a file, so the next one still joins. If the phone was turned since the recording began, the old way applies once: close, then start (the direction is written once per recording).
+- A watchdog detects a stuck recorder (start timeout 8 s, or 3 segments shorter than 3 s in a row, or on Android no data in the file 15 s after the start). It retries with a new video output, then a full camera session reset, with growing pauses (2 → 60 s). After 6 rounds it stops and sends a Telegram alert. 🧪
+- With another app in front or the screen off, see [Background](#background-).
+
+Code: `src/hooks/useLoopRecorder.ts`, `src/hooks/useCameraEngine.ts`, `src/lib/storage.ts`.
+
+## Background 🧪
+
+Works while something is being recorded: a drive, Parking or an Offroad track. It starts by itself and ends 15 s after the recording and the trip are over. Nothing starts from the background.
+
+| | Android | iPhone |
+|---|---|---|
+| Video and sound | yes | **no**: iOS takes the camera from any app that is not on screen (only video-call apps are exempt, see [Apple's answer](https://developer.apple.com/forums/thread/855269)). The clip closes when you leave and a new one starts when you return, with a message and a journal entry |
+| GPS, speed, trip, map limits | yes | yes, with the blue location mark; stops after 30 min of standing still in the background |
+| Accelerometer, gyroscope: impacts, braking, turns, potholes | yes | yes, without a clip |
+| OBD, GoPro over Bluetooth | yes | yes |
+| Parking | yes | no, it needs the camera. A drive in the background does not switch to Parking |
+| Traffic signs | yes, from camera frames; paused where they are read from the preview (Rear + Front, old Android above 1080p) | no |
+| Live video, Auto exposure | paused (they read the preview); exposure keeps its last value | – |
+
+- **Android**: `KeepAliveService.kt`, a foreground service of type camera, microphone and location. Permanent notification with **Stop** (missing in Offroad, where only *Finish* ends the track). Stop closes the clip and the trip and leaves Parking. Closing the app from the recent apps list does the same. It must start while the app is on screen: Android does not give the camera to a service started from the background.
+- The service also keeps JavaScript timers running (a headless task that never ends, registered in `index.ts`), the GPS and sensors of Expo (`patches/expo-location`, `patches/expo-sensors`, both built from source through `expo.autolinking` in `package.json`) and React Native's drawing, which would otherwise pile up until you return.
+- **iPhone**: `BackgroundKeeper.swift` follows the location with the *While using the app* permission, which keeps the whole app awake. Background positions come from there, the ones on screen from `expo-location`. Background modes in `app.json`: `location`, `bluetooth-central`.
+- Phones that kill background apps (Samsung, Oppo, Xiaomi): take the app out of battery optimization in *Settings → System status*.
+
+Code: `src/lib/background.ts`, `src/hooks/useBackground.ts`. Test: `bg` suite in `tools/e2e/run.py`.
+
+## Saving clips ✅
+
+- **Save** button, **triple tap** on the image, or a real hit from the front, back or side (driving or parked) saves the previous + current segment and keeps recording for 5–60 s after the event (`postEventSec`). Nothing else saves a clip: not potholes, not hard braking, not movement around a parked car.
+- Saved clips go to `Saved`, impacts, parked ones included, to `Impact` (`IMPACT_…`, `OffRoad_IMPACT_…`, `PARCARE_…`). Impact clips are locked: nothing deletes them automatically (parking clips have their own limit, see [parking.md](parking.md#clips-)), and every manual delete asks twice. Any clip can be locked or unlocked with the padlock.
+- **Clips screen** 🧪: *Loop* lists every file in chronological order, newest first: loop clips, saved ones with a green border, impact ones with a red border. *Saved* and *Impact* show only their own. Nothing is copied; the three lists read the same files. *Delete all* is in all three lists: in *Saved* and *Impact* it deletes that list (*Impact* asks twice), in *Loop* it asks whether to delete only the loop clips or everything (asks twice).
+- *Offroad* and *Parking* 🧪 are separate sections: clips filmed in those modes appear only there, whether loop, saved or impact, and *Delete all* in one section never touches another. In *Offroad* it asks whether to delete only the unsaved ones or everything. Unsaved offroad clips still share the loop's size limit; parking clips do not. The name decides the section, so it survives moving to the SD card, saving and Drive backup. Clips filmed before this change stay where they were.
+- Turning Offroad on or off cuts the current segment, so a clip is never half road and half offroad.
+- Copy to the phone gallery (album *IronGate Drive*) is optional. On iPhone it is off by default and the Photos permission is only asked when you turn it on. iPhone clips are also visible in *Files → On My iPhone → IronGate Drive*. 🧪 on iPhone
+
+## Tap gestures ✅
+
+| Gesture | Action |
+|---|---|
+| Single tap | Nothing (no accidental saves) |
+| Double tap | Screenshot of the screen with the whole overlay (`doubleTapShot`) |
+| Triple tap | Save the clip (`tapToSave`) |
+| Two-finger pinch | Zoom (never saves) |
+
+The tap window is 250 / 350 / 500 ms (`tapWindowMs`). Known open issue: on some phones the first tap is sometimes ignored; cause not found yet.
+
+## Impact and hard braking 🧪
+
+- `src/lib/impactDetector.ts`: gravity is filtered out, then the **horizontal** force over a 300 ms window is compared with the threshold: 2.2 / 1.5 / 1.0 g (low / medium / high sensitivity, per mode). A single-sample spike is not enough. Only hits from the side, front or back count: if the vertical peak is larger than the horizontal one (potholes, kerbs) the clip is not saved as an impact, however strong the shock is. Below 4 g horizontal the rules are stricter: the vertical peak, including the 0.4 s before the shock, must stay under 70 % of the horizontal one; a shock that swings back and forth (the phone rocking in its mount) is ignored, because a real hit pushes one way; a single-sample spike with a vertical part is ignored; and the phone must still be in the same position 1 s later (within 40°), otherwise it was picked up. Turning the phone in the hand moves gravity to another axis and looks like a horizontal force, so the total felt force must change as well. Severity (*Low / Medium / High*) comes from the number shown next to it: from 2 g medium, from 4 g high. Impacts are only detected **while recording or in Parking**: with recording off the phone is usually in the hand, so nothing counts as an impact and nothing starts by itself. With the car standing, a shock within 4 s of touching the screen is ignored too. The vertical is measured from gravity, so the phone can sit in any position.
+- Same thresholds on Android and iPhone (decision: no per-platform tuning).
+- Hard braking (`useHardBrake`, 0.45–0.75 g) is noted in the trip, the score and as a GoPro tag, and sent as text on Telegram if that alert is on. It does not save the clip.
+- Possible accident (`useDrivingSensors`): ≥ 2.5 g with the same shape as an impact (the phone may fall out of its mount), above 25 km/h followed by a stop within 10 s → saved and sent on Telegram.
+- Test: `node --experimental-strip-types tools/impact/check_impact.mts`.
+
+## Photos
+
+- File names start with `FOTO_` and the date; in Offroad with `OffRoad_`.
+- Photo button while recording, at the sensor's maximum resolution (`photoMaxResolution`). In Rear + Front mode, and on Android while sign recognition is running, the photo is a snapshot of the preview, so it is smaller.
+- Each photo gets a `.json` sidecar (location, speed, OBD values) so the overlay can be chosen at export, see [overlay-export.md](overlay-export.md).
+
+## Cameras ✅
+
+- Every lens the phone exposes (ultra wide, wide, tele, virtual cameras) plus front. Ultra wide via zoom below 1x on Androids that do not expose it separately.
+- Camera chip on the main screen: tap = next camera (rear → other lenses → front → rear + front).
+- **Rear + Front** (multi-cam): road full screen, cabin in a small window you can drag (`pipPos`, separate for portrait and landscape). Two clips (`…_FATA.mp4` for the front). Only on phones that support concurrent cameras; resolutions come from what the phone reports (`SCALER_MANDATORY_CONCURRENT_STREAM_COMBINATIONS`), with a safe fallback. If it is missing, the app says why.
+- If the app crashes on a chosen camera, the next start falls back to the default rear camera with a message (`src/lib/cameraBoot.ts`).
+
+## Resolution and bitrate
+
+- 720p / 1080p / 2K / 4K / 8K or *Native max*; only what the camera supports is selectable.
+- Bitrate (`videoBitrate`): Auto / Economy / Standard / High / Max (0.05 / 0.09 / 0.14 / 0.22 bits per pixel, minimum 2 / 6 / 10 / 16 Mbps, cap 100 Mbps). Old Android above 1080p is capped at 35 Mbps. 🧪
+- Sign analysis runs at background priority (`LowPriority.hpp` in the fast-tflite patch) and at most ~10 camera frames per second are converted to RGB, so the encoder keeps its share of a slow processor. 🧪
+- Old Android (API < 29) at more than 1080p uses a lighter pipeline (photo 2160×2880, signs from preview, no stabilization) to avoid stutter.
+
+## Zoom 🧪
+
+- Buttons on the right (`zoomButtons`) and pinch with two fingers, up to 10x or the camera's max. Applied directly on the camera controller, so recording does not restart. Saved per camera (`zoom`). Rear camera only in Rear + Front. Hidden in Parking.
+
+## Exposure 🧪
+
+- Metering on the road area (lower half of the image), not the sky (`exposureCtl.roadMetering`).
+- **Auto**: a loop measures a tiny camera image about 5 times a second (3 on old Android, once when the phone is hot; black bars around the image are ignored) and waits 0.5 s after each change to see its effect. Android reads the preview (`PreviewSampler.kt`). iPhone picks pixels from the recording frames (`LumaSampler.swift` in the VisionCamera patch, `LumaRequest.swift`); before that Auto had no measurements on iPhone at all. Day range −2…+1 EV: lowers when 12 % of the sky area is white, 2/3 EV per sample when 40 % is, as long as the road stays visible; raises in tunnels. Night range −1…+2 EV, starts at +1 and follows the road brightness. Thresholds are in `src/lib/exposureCore.ts`, checked by `tools/exposure/check_exposure.mts`. Night = Night mode or sun below −3°.
+- **Oncoming headlights**, only at night in Auto: when 0.4 % or more of the traffic area is burnt white, the exposure drops 1–3 EV at the first image (never below −2 on the Auto scale), so the plate has a chance to be readable, and comes back half a second after the lights are gone. In a column of cars it holds up to 4 s instead of pulsing. A light that stays longer than 6 s keeps only the 1 EV cut. The value goes straight to the camera, before the screen renders. How fast the picture follows still depends on the phone's camera.
+- Manual compensation −2…+2 EV in 1/3 steps: slider in *Settings → Exposure* and the ☀ pill on the camera screen (long press = Auto). In portrait the pill is at the top: in the status row (panel and dial themes) or above the zoom column (the others). In landscape it stays next to the zoom.
+- Exposure is in EV on both platforms. On Android, VisionCamera passed the number to CameraX as a raw step index (1/10 to 1/2 EV each) until the fix in `patches/` (`ExposureEv.kt`), so neither Auto nor the slider had a visible effect.
+- HDR video (`hdrVideo`) is experimental, single camera only.
+
+## Camera off 🧪
+
+- Button with a video camera icon on the camera screen, in every theme, mode and in Offroad. It closes the current clip, then the camera; the same button, the camera button on the map or dashboard, or Record turns it back on. Turning it on does not start recording; Record does.
+- While it is off nothing else starts it (charger, driving off from Parking, cooling down). In Parking the accelerometer still sends alerts, without a clip. The Live page gets no video. GoPro stops with the recording.
+- Not saved: after a restart of the app the camera is on (`src/lib/cameraPower.ts`).
+
+**On screen while it is off** (Day, Night, Parking, Offroad), chosen in *Settings → Screen and theme*:
+
+- **Offroad map**, the same one as in [offroad-map.md](offroad-map.md), under the theme's own controls; it follows the car. A 2D / 3D button, and in 3D two fingers change the angle. The map source is written at the very bottom, under the theme's dashboard; it is readable on the full map. With no downloaded map and no internet, the dashboard takes its place and the map returns by itself.
+- **Sensor dashboard**, full screen: speed with the road's limit, direction, altitude, slope, g-force, trip, average and top speed, GPS accuracy, phone, and optionally free space, time and OBD values. What the phone does not measure is "—". Touch and hold a tile to move it; the others make room, and the list scrolls near the edges. The speed tile goes to the top or bottom, or left or right in landscape. The order is kept (`cameraOff.order`, `speedEnd`; `src/components/DragTiles.tsx`), and *Original order* in Settings resets it. Screen readers get *move* actions.
+- In Offroad the map takes the camera's place in the compass and the dashboard opens over the screen, with tilt.
+
+Traffic signs are not read while the camera is off; the limit from the map still works. A photo in progress is finished before the camera closes (at most 5 s).
+
+## Storage
+
+- Internal memory or SD card (*Settings → Storage*). Any non-primary writable volume counts as a card, checked with a real write; *Search the card again* button. The camera screen says *Internal (no SD)* when the card is chosen but missing. 🧪
+
+## Graceful stop and auto start
+
+- 🧪 Recording never starts just because the app was opened.
+- **Auto start** (off unless you turn it on) on charger and/or when the car's Bluetooth connects (pick the car from the list). Stops 20 s after disconnect, never in Parking.
+- **Graceful stop**: when power is lost, it keeps recording 5–30 s (default 10) and closes the segment cleanly. If power comes back in that window, recording continues and the interruption goes into the journal.
+
+If the app is killed during a drive (swiped away, dead battery, stopped by the system), the trip is not lost: `src/lib/tripRecovery.ts` writes it to disk every 30 s and the next launch closes it at its last sample and puts it in Trips. Nothing starts by itself. 🧪
+
+## Thermal protection 🧪
+
+Based on battery temperature (iPhone: system thermal state). Steps relative to *First step* (43 / 45 / 47 / 50 °C, default 45):
+
+| Step | Default | What happens |
+|---|---|---|
+| Warm | 45 °C | max 1080p, no stabilization, signs 1/s, screen 30 %, Live 1 frame/s |
+| Hot | 48 °C | signs off, screen 15 %, Live without video |
+| Critical | 52 °C | Telegram warning |
+| Emergency | 55 °C | safe stop, restart below 50 °C |
+
+2 °C hysteresis. The system thermal status only matters at emergency and above 48 °C. Touching the screen cancels the dimming for 1 minute.
+
+## Screen and battery
+
+- The app does not lower the brightness while driving, day or night: *Screen during the trip* (`keepScreenOn`) is *Always on* by default and Night uses the phone's brightness. Both were set once on existing installs (`brightMigrated`). Only a hot phone still dims the screen, see above. Parking goes dark as before.
+- *Screen during the trip* can be set back to dim / black out per mode.
+- Battery saver: after 30 s without touch the brightness drops to 30 % (both adjustable).
+- Startup check: warns about low space or battery.

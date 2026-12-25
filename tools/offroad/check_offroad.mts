@@ -1,0 +1,285 @@
+// @ts-nocheck (rulat doar cu Node, nu face parte din aplicație)
+// Verifică modul Offroad: întoarcerea pe traseu, obstacolele, înclinarea mașinii, avertizarea și GPX.
+// node --experimental-strip-types tools/offroad/check_offroad.mts
+import {
+  acceptPoint, angDiff, bearing, bridge, carTilt, carZero, distM, ObstacleWatch, RouteGuide, SteadyPeak, TiltAlarm, TiltGuard, TimeRing, trailGpx, trailStats, withoutLoops, withZero,
+} from '../../src/lib/offroadCore.ts'
+import { registerHooks } from 'node:module'
+
+// în aplicație importurile sunt fără extensie; Node o cere
+registerHooks({ resolve: (id, ctx, next) => next(/^\.\/\w+$/.test(id) ? `${id}.ts` : id, ctx) })
+const { GRADE_STEPS, painted, profileAt, profileChart, summarize } = await import('../../src/lib/offroadSummary.ts')
+
+const { chevrons, turnScene } = await import('../../src/lib/wayShape.ts')
+
+let bad = 0
+const ok = (c, what, extra = '') => {
+  if (!c) bad++
+  console.log(c ? 'ok ' : 'RĂU', what, extra)
+}
+const near = (v, want, tol, what) => ok(Math.abs(v - want) <= tol, what, `${v?.toFixed(2)} așteptat ${want}`)
+
+// metri est / nord -> puncte
+const O = { lat: 45.6, lon: 25.5 }
+const K = 111194.93
+const at = (x, y, alt = 800, t = 0) => ({ lat: O.lat + y / K, lon: O.lon + x / (K * Math.cos((O.lat * Math.PI) / 180)), alt, t })
+let clock = 0
+const line = (...c) => {
+  const out = []
+  for (let i = 1; i < c.length; i++) {
+    const n = Math.ceil(Math.hypot(c[i][0] - c[i - 1][0], c[i][1] - c[i - 1][1]) / 10)
+    for (let k = i === 1 ? 0 : 1; k <= n; k++)
+      out.push(at(c[i - 1][0] + ((c[i][0] - c[i - 1][0]) * k) / n, c[i - 1][1] + ((c[i][1] - c[i - 1][1]) * k) / n, c[i][2] ?? 800, (clock += 1000)))
+  }
+  return out
+}
+
+// graficele: ultimele valori pe coloane, golurile și maximele
+{
+  const r = new TimeRing(100, 90)
+  for (let i = 0; i < 250; i++) r.push(i, 1000 + i * 100)
+  r.push(999, 1000 + 249 * 100 + 10)
+  const c = r.columns(1000, 10, 1000 + 249 * 100 + 50)
+  ok(c.length === 10 && c.every((v) => v != null), 'coloane pline')
+  near(c[9], 249, 0.6, 'ultima coloană (proba venită prea repede e sărită)')
+  near(c[0], 240, 0.6, 'prima coloană')
+  ok(r.columns(20_000, 20, 1000 + 249 * 100).filter((v) => v == null).length === 10, 'ce a ieșit din buffer lipsește')
+  ok(JSON.stringify(bridge([1, null, 3, null, null, null, 9], 2)) === '[1,2,3,null,null,null,9]', 'golul scurt se leagă, cel lung rămâne')
+  const p = new SteadyPeak(3)
+  ;[2, 30, 2, 3, 12, 14, 13, 5].forEach((v) => p.feed(v))
+  near(p.value, 12, 0.01, 'maximul ținut, nu groapa de 30°')
+  ;[-20, -21, -22].forEach((v) => p.feed(v))
+  near(p.value, -20, 0.01, 'maximul păstrează semnul')
+}
+
+near(distM(at(0, 0), at(300, 400)), 500, 1, 'distanța')
+near(bearing(at(0, 0), at(100, 0)), 90, 0.1, 'direcția est')
+near(angDiff(350, 10), 20, 0.01, 'diferența peste nord')
+ok(!acceptPoint(at(0, 0), at(2, 0), 5, 1), 'tremur de 2 m: sărit')
+ok(acceptPoint(at(0, 0), at(7, 0), 5, 1), 'pas de 7 m: păstrat')
+ok(!acceptPoint(at(0, 0), at(50, 0), 60, 1), 'precizie 60 m: sărit')
+
+// drum în L, întors
+const L = line([0, 0], [500, 0], [500, 400])
+near(trailStats(L).meters, 900, 5, 'lungimea')
+let g = new RouteGuide(withoutLoops(L).reverse())
+let s = g.update(at(500, 400))
+near(s.bearing, 180, 1, 'la întoarcere pornești spre sud')
+near(s.remaining, 900, 5, 'rămași la început')
+for (let y = 390; y >= 0; y -= 10) s = g.update(at(503, y))
+for (let x = 490; x >= 250; x -= 10) s = g.update(at(x, 4))
+near(s.bearing, 270, 12, 'după colț, spre vest')
+near(s.remaining, 250, 10, 'rămași după colț')
+s = g.update(at(250, 60))
+ok(s.offRoute, 'la 60 m de traseu: în afară')
+near(s.bearing, 180, 5, 'săgeata spre traseu')
+for (let x = 240; x >= 0; x -= 10) s = g.update(at(x, 0))
+ok(s.arrived, 'ajuns la start')
+
+// mers în direcția greșită: distanța rămasă crește
+g = new RouteGuide(withoutLoops(L).reverse())
+for (let y = 400; y >= 200; y -= 10) s = g.update(at(500, y))
+const r0 = s.remaining
+for (let y = 200; y <= 260; y += 10) s = g.update(at(500, y))
+near(s.remaining - r0, 60, 5, 'mers invers: rămân mai mulți metri')
+
+// fundătură de 300 m din care te-ai întors: nu te mai trimite în ea
+const spur = [...line([0, 0], [500, 0]), ...line([500, 0], [500, 300]), ...line([500, 300], [503, 0]), ...line([503, 0], [900, 0])]
+near(trailStats(withoutLoops(spur)).meters, 900, 25, 'fundătura iese din întoarcere')
+// serpentine la 6 m pe hartă, dar la 12 m diferență de nivel: rămân
+const hair = [...line([0, 0], [300, 0]), ...line([300, 0, 812], [300, 6, 812]), ...line([300, 6, 812], [0, 6, 812])]
+near(trailStats(withoutLoops(hair)).meters, 606, 25, 'serpentinele nu se leagă')
+const t0 = Date.now()
+clock = 0
+const big = line([0, 0], [50_000, 0], [50_000, 50_000], [0, 50_000])
+const w = withoutLoops(big)
+new RouteGuide(w).update(at(0, 0))
+ok(Date.now() - t0 < 1500, `traseu de 150 km (${big.length} puncte)`, `${Date.now() - t0} ms`)
+
+// obstacole
+const rock = { id: 'a', kind: 'rock', t: 0, ...at(0, 200) }
+const ow = new ObstacleWatch()
+ok(ow.update(at(0, 0), 0, [rock], 100) === null, 'obstacol la 200 m: tace')
+ok(ow.update(at(0, 110), 180, [rock], 100) === null, 'obstacol în spate: tace')
+ok(ow.update(at(0, 110), 0, [rock], 100)?.o.id === 'a', 'obstacol la 90 m în față: anunță')
+ok(ow.update(at(0, 150), 0, [rock], 100) === null, 'nu repetă')
+ow.update(at(0, 0), 0, [rock], 100)
+ok(ow.update(at(0, 120), 0, [rock], 100) !== null, 'după ce te-ai îndepărtat: anunță iar')
+
+// înclinarea: telefonul în suport, camera spre drum, 10° în jos și întors 25° spre șofer
+const R = Math.PI / 180
+const rot = (v, k, a) => {
+  const c = Math.cos(a * R), n = Math.sin(a * R), d = v[0] * k[0] + v[1] * k[1] + v[2] * k[2]
+  const x = [k[1] * v[2] - k[2] * v[1], k[2] * v[0] - k[0] * v[2], k[0] * v[1] - k[1] * v[0]]
+  return v.map((q, i) => q * c + x[i] * n + k[i] * d * (1 - c))
+}
+for (const [mx, my, learnt] of [[0, 0, false], [-10, 0, false], [-10, 25, true]]) {
+  // axele mașinii văzute din telefon: dreapta, sus, înainte (telefon portret, camera spre înainte)
+  const mount = (v) => rot(rot(v, [0, 1, 0], my), [1, 0, 0], mx)
+  const right = mount([1, 0, 0]), up = mount([0, 1, 0]), fwd = mount([0, 0, -1])
+  const zero = carZero(up, learnt ? fwd : null)
+  for (const [p, r] of [[0, 0], [20, 0], [0, 30], [-25, 0], [0, -35], [10, 20]]) {
+    // mașina urcă cu p și se lasă pe dreapta cu r: verticala lumii în axele mașinii
+    const f = Math.sin(p * R), rr = -Math.sin(r * R)
+    const v = Math.sqrt(Math.max(0, 1 - f * f - rr * rr))
+    const u = [0, 1, 2].map((i) => right[i] * rr + up[i] * v + fwd[i] * f)
+    const t = carTilt(u, zero)
+    ok(Math.abs(t.pitch - p) < 0.2 && Math.abs(t.roll - r) < 0.2, `suport ${mx}/${my}: tangaj ${p}, ruliu ${r}`, `${t.pitch.toFixed(1)} ${t.roll.toFixed(1)}`)
+  }
+}
+
+const al = new TiltAlarm()
+ok(al.feed({ roll: 10, pitch: 0 }, 30, 35, 0) === 0, '10° din 30°: liniște')
+ok(al.feed({ roll: 33, pitch: 0 }, 30, 35, 1000) === 0 && al.feed({ roll: 5, pitch: 0 }, 30, 35, 1200) === 0, 'hopă de 0,2 s: liniște')
+al.feed({ roll: -32, pitch: 0 }, 30, 35, 2000)
+ok(al.feed({ roll: -32, pitch: 0 }, 30, 35, 2500) === 2, 'ținut peste limită: pericol')
+ok(al.feed({ roll: -32, pitch: 0 }, 30, 35, 3000) === 0, 'nu sună la fiecare probă')
+ok(al.feed({ roll: -32, pitch: 0 }, 30, 35, 6600) === 2, 'se repetă la 4 s')
+let rings = 0
+for (let t = 6700; t < 90_000; t += 100) if (al.feed({ roll: -32, pitch: 0 }, 30, 35, t)) rings++
+ok(rings === 3, 'parcat pe pantă: tace după 5 avertizări', String(rings))
+al.feed({ roll: -28, pitch: 0 }, 30, 35, 91_000)
+ok(al.level === 2, '28° după 32°: încă pericol')
+al.feed({ roll: -25, pitch: 0 }, 30, 35, 91_100)
+ok(al.level === 1, '25°: atenție')
+
+// telefonul zero în landscape, apoi ținut în mână în portret: nu e o mașină răsturnată
+{
+  const upOf = (turn, back) => rot(rot([0, 1, 0], [1, 0, 0], back), [0, 0, 1], turn)
+  const land = carZero(upOf(90, 10), null)
+  const zeros = [land]
+  const g = new TiltGuard()
+  /** ce s-ar auzi în 10 s cu telefonul ținut așa */
+  const heard = (up) => {
+    const a = new TiltAlarm()
+    let n = 0
+    for (let t = 0; t < 10_000; t += 100) {
+      const z = g.pick(up, zeros)
+      if (z && g.armed && a.feed(carTilt(up, z), 30, 35, t)) n++
+    }
+    return n
+  }
+  for (const back of [0, 20, 40, 60]) ok(!heard(upOf(0, back)) && !g.zero, `intrare în portret, lăsat pe spate ${back}°: tace`)
+  ok(!heard(upOf(90, 45)), 'intrare în landscape, în mână: tace până pleacă mașina')
+  g.pick(upOf(90, 10), zeros)
+  for (let t = 1; t < 5000; t += 1000) g.gps(5, 5, t)
+  ok(g.armed && heard(upOf(90 + 33, 10)) > 0, 'în suport, din mers, 33° pe o parte: sună')
+  ok(!heard(upOf(0, 40)) && !g.armed, 'rotit apoi în portret: tace')
+  const both = withZero(zeros, carZero(upOf(0, 10), null))
+  ok(both.length === 2 && withZero(both, carZero(upOf(0, 15), null)).length === 2, 'portret și landscape se țin minte separat')
+  g.reset()
+  const p = g.pick(upOf(0, 12), both), l = new TiltGuard().pick(upOf(90, 12), both)
+  ok(p === both[0] && l === land && Math.abs(carTilt(upOf(0, 10), p).roll) < 0.1, 'fiecare poziție cu zero-ul ei')
+  g.set(both[0])
+  ok(g.pick(upOf(35, 10), both) === both[0] && Math.abs(carTilt(upOf(35, 10), both[0]).roll) > 30, 'pus la zero: 35° se măsoară în continuare')
+
+  // suportul mișcat cu mâna, față de o mașină care chiar se înclină
+  const z0 = both[0]
+  const run = (path, speed, gp = new TiltGuard()) => {
+    const a = new TiltAlarm()
+    let n = 0
+    gp.set(z0)
+    for (let t = 0; t < 60_000; t += 100) {
+      if (t % 1000 === 0) gp.gps(speed, 5, 1e6 + t)
+      const up = upOf(path(t), 10)
+      gp.watch(up, 1e6 + t)
+      const z = gp.pick(up, both, 1e6 + t)
+      if (!gp.armed) a.reset()
+      else if (z && a.feed(carTilt(up, z), 30, 35, t)) n++
+    }
+    return [n, gp]
+  }
+  ok(run((t) => (t < 5000 ? 0 : 40), 0)[0] === 0, 'telefonul întors brusc în suport cu 40°: tace')
+  const swap = run((t) => (t < 5000 || t > 8000 ? 0 : 60), 0)
+  ok(swap[0] === 0 && swap[1].armed && swap[1].zero === z0, 'scos și pus la loc: tace, apoi măsoară ca înainte')
+  ok(run((t) => Math.min(40, Math.max(0, (t - 5000) / 50)), 1)[0] > 0, 'mașina se înclină încet până la 40°: sună')
+  ok(run((t) => Math.min(35, Math.max(0, (t - 5000) / 33)), 1)[0] > 0, 'mașina se înclină cu 30° pe secundă: sună')
+  const slow = run((t) => Math.min(18, Math.max(0, (t - 5000) / 500)), 10)
+  ok(slow[0] === 0 && !slow[1].zero, 'suport lăsat pe o parte tot drumul: cere punerea la zero')
+  ok(new TiltGuard().pick(upOf(20, 10), both) === null, 'suport pus altfel decât data trecută, cu 20°: nu se folosește zero-ul vechi')
+}
+
+const gap = [at(0, 0, 800, 0), at(10, 0, 801, 1000), at(900, 0, null, 900_000), at(910, 0, 802, 901_000)]
+const x = trailGpx('A & B', gap, [{ ...rock, name: 'Bolovan <mare>' }])
+ok((x.match(/<trkseg>/g) ?? []).length === 2 && (x.match(/<trkpt/g) ?? []).length === 4, 'GPX: gol de GPS = altă bucată')
+ok(x.includes('A &amp; B') && x.includes('Bolovan &lt;mare&gt;') && x.indexOf('<wpt') < x.indexOf('<trk>'), 'GPX: texte și ordine')
+
+// rezumatul drumului: 1 km drept, 500 m urcare de 20%, 500 m coborâre de 10%, cu altitudine zgomotoasă
+{
+  const pts = []
+  const tilt = []
+  let seed = 7
+  const noise = () => ((seed = (seed * 16807) % 2147483647) / 2147483647 - 0.5) * 2
+  for (let i = 0; i <= 400; i++) {
+    const x = i * 5
+    const alt = 800 + (x <= 1000 ? 0 : x <= 1500 ? (x - 1000) * 0.2 : 100 - (x - 1500) * 0.1)
+    pts.push({ ...at(x, 0, alt + noise(), 1.7e12 + i * 1000), spd: 5 })
+    tilt.push([1.7e12 + i * 1000, 0, i === 250 ? 24 : i === 100 ? -12 : 0])
+  }
+  // 60 s pe loc, cu GPS-ul care tremură
+  const last = pts[pts.length - 1]
+  for (let i = 1; i <= 60; i++) pts.push({ ...at(2000 + noise() * 2, noise() * 2, last.alt, last.t + i * 1000), spd: 0 })
+  const s = summarize(pts, tilt)
+  near(s.meters, 2000, 5, 'lungimea, fără tremurul de pe loc')
+  near(s.climb, 100, 8, 'urcarea')
+  near(s.descent, 50, 8, 'coborârea')
+  near(s.stoppedMs, 60_000, 0, 'timpul pe loc')
+  near(s.steepUp.value, 20, 3, 'cea mai mare pantă la urcare')
+  near(-s.steepDown.value, 10, 3, 'cea mai mare pantă la coborâre')
+  near(s.high.value, 900, 4, 'cel mai înalt loc')
+  near(s.gradeM.reduce((a, b) => a + b, 0), 2000, 20, 'treptele de pantă acoperă tot drumul')
+  near(s.gradeM[GRADE_STEPS.indexOf(25)], 500, 70, 'metri la 15–25%')
+  ok(s.climbs.length === 1 && Math.abs(s.climbs[0].gain - 100) < 6, 'o singură urcare mare', JSON.stringify(s.climbs.map((c) => Math.round(c.gain))))
+  ok(s.tilt.right.value === 24 && s.tilt.left.value === 12 && !s.tilt.up, 'înclinarea maximă pe fiecare parte')
+  near((s.tilt.right.lon - O.lon) * K * Math.cos((O.lat * Math.PI) / 180), 1250, 10, 'locul înclinării maxime')
+  const c = profileChart(s, 300, 80)
+  ok(c.areas.length >= 3 && !/NaN/.test(c.line + c.areas.map((a) => a.d).join('')), 'graficul profilului')
+  near(profileAt(s, 0.5).d, 1000, 6, 'mijlocul profilului')
+  ok(painted(s, 'grade').length >= 3 && painted(s, 'roll').some((x) => x.color !== painted(s, 'roll')[0].color), 'traseul colorat')
+  // semnal pierdut 5 minute și 3 km: nu e drum și nu e pantă
+  const far = pts.slice(0, 100).map((p, i) => ({ ...p, ...at(5000 + i * 5, 0), alt: 1400, t: last.t + 360_000 + i * 1000 }))
+  const g = summarize([...pts, ...far])
+  near(g.meters, 2495, 15, 'golul de semnal nu se adună')
+  ok(g.steepUp.value < 30, 'golul de semnal nu e pantă', g.steepUp.value.toFixed(0))
+  ok(profileChart(g, 300, 80).line.split('M').length === 3, 'linia se rupe la gol')
+  ok(summarize(pts.slice(0, 1)) === null, 'un singur punct nu e drum')
+}
+
+// drumul din față, pentru săgeți, și virajul care urmează
+{
+  // 200 m spre nord, apoi la dreapta 200 m
+  const r = new RouteGuide([at(0, 0), at(0, 200), at(200, 200)])
+  r.update(at(0, 0))
+  const s = r.sample([10, 100, 250, 900])
+  ok(s.length === 3, 'dincolo de capăt nu mai sunt săgeți')
+  near(s[1].n, 100, 1, 'săgeata de la 100 m')
+  near(s[2].e, 50, 1, 'săgeata de după viraj')
+  near(s[2].dir, 90, 1, 'direcția de după viraj')
+  const turn = r.nextTurn()
+  near(turn.m, 200, 6, 'virajul e la 200 m')
+  near(turn.deg, 90, 8, 'virajul e la dreapta')
+  r.update(at(60, 200))
+  ok(r.nextTurn() === null, 'după viraj drumul e drept')
+  const east = new RouteGuide([at(0, 0), at(900, 0)])
+  east.update(at(0, 0))
+  ok(east.nextTurn() === null, 'un drum drept spre est nu e viraj')
+  // mașina merge mai departe 100 m înainte să întoarcă, apoi vine înapoi
+  let ext = east.from(at(-50, 0)).from(at(-100, 0))
+  near(ext.update(at(-100, 0)).remaining, 1000, 1, 'drumul se lungește până unde întorci')
+  near(ext.update(at(-40, 0)).remaining, 940, 1, 'și se scurtează la întoarcere')
+  const v = chevrons(400, 800, 0, r.sample([7, 15, 30]))
+  ok(v.length === 0, 'drumul în lateral nu se desenează ca șir')
+  const c = chevrons(400, 800, 90, r.sample([7, 15, 30]))
+  ok(c.length === 3 && !c.some((x) => /NaN/.test(x.front + x.shadow + x.faces.map((f) => f.d).join())), 'șirul de săgeți')
+  const mid = (sc) => sc.arrows.at(-1).front.match(/-?[\d.]+(?=,)/g).map(Number)
+  const [R, L] = [mid(turnScene(400, 800, 90, 50)), mid(turnScene(400, 800, -90, 50))]
+  ok(R.every((x, i) => Math.abs(x + L[i] - 400) < 0.3), 'stânga e oglinda dreptei')
+  const top = (x) => Math.min(...x.front.match(/,[\d.]+/g).map((y) => +y.slice(1)))
+  ok(top(c[0]) < top(c[2]), 'cele depărtate sunt sus și primele')
+}
+
+if (bad) {
+  console.log(`${bad} probleme`)
+  process.exit(1)
+}
+console.log('Offroad: în regulă')
